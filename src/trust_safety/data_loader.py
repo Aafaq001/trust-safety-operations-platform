@@ -82,6 +82,8 @@ def _load_records(path: Path) -> list[Record]:
         raise DataLoadError(f"Seed data file not found: {path}") from exc
     except OSError as exc:
         raise DataLoadError(f"Could not read seed data file: {path}") from exc
+    except UnicodeDecodeError as exc:
+        raise DataLoadError(f"Seed data file is not valid UTF-8: {path}") from exc
 
     try:
         records = json.loads(raw)
