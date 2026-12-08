@@ -12,7 +12,7 @@ Users 1 ──────< Reports (reported_user_id)
 Users 1 ──────< Moderation actions
 Moderators 1 ─< Moderation actions
 Reports 1 ────< Moderation actions (optional link)
-Moderators 1 ─< Reports (assigned_moderator_id, added in a later sprint)
+Moderators 1 ─< Reports (assigned_moderator_id, optional)
 ```
 
 A report always has exactly one reporter and one reported user; those two must be different people. A moderation action always has one affected user and one moderator who performed it, and may reference the report that justified it.
@@ -56,6 +56,7 @@ A complaint submitted by one user against another. A report is the unit of work 
 | description | String | Yes | Repeated abusive messages in chat. | Free text, non-empty |
 | severity | Enum | Yes | medium | One of `low`, `medium`, `high`, `critical` |
 | status | Enum | Yes | pending | One of `pending`, `under_review`, `resolved`, `dismissed` |
+| assigned_moderator_id | Integer | No | 2001 | Foreign key → `moderators.id`; the moderator currently handling the report. `NULL` while unassigned |
 | created_at | Datetime | Yes | 2026-09-05T12:30:00Z | ISO 8601, UTC |
 
 **Allowed categories:**
@@ -77,6 +78,9 @@ impersonation
 - `reporter_id` and `reported_user_id` must reference existing users.
 - `reporter_id` must not equal `reported_user_id` (no self-reports).
 - `category`, `severity` and `status` must be one of the allowed values.
+- `assigned_moderator_id`, when present, must reference an existing moderator with `is_active = true`.
+- A report has at most one active assignee. Reassigning a report replaces `assigned_moderator_id`; the history of assignment changes belongs in the audit log, not in overwritten report rows.
+- The column is documented now and will be added to the schema in the sprint that implements case assignment; Sprint 0 seed reports leave it absent (unassigned).
 
 ---
 
