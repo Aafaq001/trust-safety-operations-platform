@@ -1,0 +1,122 @@
+[
+  {
+    "id": 1001,
+    "username": "user_alpha",
+    "country": "Pakistan",
+    "account_status": "active",
+    "warnings_count": 1,
+    "bans_count": 0,
+    "is_banned": false,
+    "created_at": "2026-08-01T09:00:00Z"
+  },
+  {
+    "id": 1002,
+    "username": "user_beta",
+    "country": "India",
+    "account_status": "suspended",
+    "warnings_count": 2,
+    "bans_count": 1,
+    "is_banned": false,
+    "created_at": "2026-08-03T10:15:00Z"
+  },
+  {
+    "id": 1003,
+    "username": "user_gamma",
+    "country": "United States",
+    "account_status": "banned",
+    "warnings_count": 3,
+    "bans_count": 2,
+    "is_banned": true,
+    "created_at": "2026-08-05T14:20:00Z"
+  },
+  {
+    "id": 1004,
+    "username": "user_delta",
+    "country": "United Kingdom",
+    "account_status": "active",
+    "warnings_count": 0,
+    "bans_count": 0,
+    "is_banned": false,
+    "created_at": "2026-08-07T08:45:00Z"
+  },
+  {
+    "id": 1005,
+    "username": "user_epsilon",
+    "country": "Germany",
+    "account_status": "active",
+    "warnings_count": 1,
+    "bans_count": 0,
+    "is_banned": false,
+    "created_at": "2026-08-10T16:30:00Z"
+  },
+  {
+    "id": 1006,
+    "username": "user_zeta",
+    "country": "Pakistan",
+    "account_status": "banned",
+    "warnings_count": 4,
+    "bans_count": 2,
+    "is_banned": true,
+    "created_at": "2026-08-12T11:05:00Z"
+  },
+  {
+    "id": 1007,
+    "username": "user_eta",
+    "country": "Australia",
+    "account_status": "active",
+    "warnings_count": 0,
+    "bans_count": 0,
+    "is_banned": false,
+    "created_at": "2026-08-15T07:50:00Z"
+  },
+  {
+    "id": 1008,
+    "username": "user_theta",
+    "country": "Spain",
+    "account_status": "suspended",
+    "warnings_count": 3,
+    "bans_count": 1,
+    "is_banned": false,
+    "created_at": "2026-08-18T13:25:00Z"
+  },
+  {
+    "id": 1009,
+    "username": "user_iota",
+    "country": "Japan",
+    "account_status": "active",
+    "warnings_count": 1,
+    "bans_count": 0,
+    "is_banned": false,
+    "created_at": "2026-08-21T09:40:00Z"
+  },
+  {
+    "id": 1010,
+    "username": "user_kappa",
+    "country": "United Arab Emirates",
+    "account_status": "banned",
+    "warnings_count": 2,
+    "bans_count": 2,
+    "is_banned": true,
+    "created_at": "2026-08-24T15:10:00Z"
+  },
+  {
+    "id": 1011,
+    "username": "user_lambda",
+    "country": "France",
+    "account_status": "active",
+    "warnings_count": 0,
+    "bans_count": 0,
+    "is_banned": false,
+    "created_at": "2026-08-27T10:00:00Z"
+  },
+  {
+    "id": 1012,
+    "username": "user_mu",
+    "country": "Canada",
+    "account_status": "active",
+    "warnings_count": 0,
+    "bans_count": 0,
+    "is_banned": false,
+    "created_at": "2026-08-30T12:35:00Z"
+  }
+]

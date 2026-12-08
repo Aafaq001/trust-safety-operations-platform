@@ -1,0 +1,162 @@
+[
+  {
+    "id": 5001,
+    "reporter_id": 1002,
+    "reported_user_id": 1001,
+    "category": "harassment",
+    "description": "Repeated abusive messages in chat after being asked to stop.",
+    "severity": "medium",
+    "status": "pending",
+    "created_at": "2026-09-05T12:30:00Z"
+  },
+  {
+    "id": 5002,
+    "reporter_id": 1005,
+    "reported_user_id": 1003,
+    "category": "spam",
+    "description": "Account posts promotional links in every live room.",
+    "severity": "low",
+    "status": "resolved",
+    "created_at": "2026-09-06T08:10:00Z"
+  },
+  {
+    "id": 5003,
+    "reporter_id": 1004,
+    "reported_user_id": 1003,
+    "category": "harassment",
+    "description": "Targeted insults and threats in direct messages.",
+    "severity": "high",
+    "status": "under_review",
+    "created_at": "2026-09-07T15:45:00Z"
+  },
+  {
+    "id": 5004,
+    "reporter_id": 1007,
+    "reported_user_id": 1003,
+    "category": "hate_speech",
+    "description": "Derogatory comments against a national group.",
+    "severity": "critical",
+    "status": "pending",
+    "created_at": "2026-09-08T19:20:00Z"
+  },
+  {
+    "id": 5005,
+    "reporter_id": 1009,
+    "reported_user_id": 1003,
+    "category": "fraud",
+    "description": "Promises of paid gifts in exchange for money transfers.",
+    "severity": "high",
+    "status": "resolved",
+    "created_at": "2026-09-12T10:05:00Z"
+  },
+  {
+    "id": 5006,
+    "reporter_id": 1001,
+    "reported_user_id": 1006,
+    "category": "harassment",
+    "description": "Persistent unwanted contact after blocking.",
+    "severity": "critical",
+    "status": "resolved",
+    "created_at": "2026-09-10T11:40:00Z"
+  },
+  {
+    "id": 5007,
+    "reporter_id": 1008,
+    "reported_user_id": 1006,
+    "category": "hate_speech",
+    "description": "Slurs used repeatedly in live comments.",
+    "severity": "high",
+    "status": "resolved",
+    "created_at": "2026-09-11T14:15:00Z"
+  },
+  {
+    "id": 5008,
+    "reporter_id": 1004,
+    "reported_user_id": 1006,
+    "category": "spam",
+    "description": "Mass duplicate comments advertising a rival app.",
+    "severity": "medium",
+    "status": "dismissed",
+    "created_at": "2026-09-15T09:30:00Z"
+  },
+  {
+    "id": 5009,
+    "reporter_id": 1012,
+    "reported_user_id": 1006,
+    "category": "impersonation",
+    "description": "Profile pretends to be a known streamer.",
+    "severity": "high",
+    "status": "pending",
+    "created_at": "2026-09-20T17:55:00Z"
+  },
+  {
+    "id": 5010,
+    "reporter_id": 1002,
+    "reported_user_id": 1008,
+    "category": "sexual_content",
+    "description": "Explicit content shared outside private rooms.",
+    "severity": "high",
+    "status": "under_review",
+    "created_at": "2026-09-18T21:10:00Z"
+  },
+  {
+    "id": 5011,
+    "reporter_id": 1005,
+    "reported_user_id": 1008,
+    "category": "harassment",
+    "description": "Mocking a user's disability in comments.",
+    "severity": "medium",
+    "status": "dismissed",
+    "created_at": "2026-09-22T13:00:00Z"
+  },
+  {
+    "id": 5012,
+    "reporter_id": 1009,
+    "reported_user_id": 1010,
+    "category": "fraud",
+    "description": "Fake prize giveaway asking users for account credentials.",
+    "severity": "critical",
+    "status": "resolved",
+    "created_at": "2026-09-25T16:20:00Z"
+  },
+  {
+    "id": 5013,
+    "reporter_id": 1001,
+    "reported_user_id": 1010,
+    "category": "impersonation",
+    "description": "Copied profile of a verified account to scam followers.",
+    "severity": "medium",
+    "status": "pending",
+    "created_at": "2026-09-28T10:45:00Z"
+  },
+  {
+    "id": 5014,
+    "reporter_id": 1007,
+    "reported_user_id": 1002,
+    "category": "spam",
+    "description": "Repeated copy-paste comments linking to a survey site.",
+    "severity": "low",
+    "status": "dismissed",
+    "created_at": "2026-10-01T08:25:00Z"
+  },
+  {
+    "id": 5015,
+    "reporter_id": 1012,
+    "reported_user_id": 1002,
+    "category": "fraud",
+    "description": "Requests gift-card codes in exchange for virtual currency.",
+    "severity": "medium",
+    "status": "pending",
+    "created_at": "2026-10-02T19:05:00Z"
+  },
+  {
+    "id": 5016,
+    "reporter_id": 1011,
+    "reported_user_id": 1005,
+    "category": "harassment",
+    "description": "Aggressive comments during a group voice room.",
+    "severity": "low",
+    "status": "resolved",
+    "created_at": "2026-10-03T12:50:00Z"
+  }
+]
