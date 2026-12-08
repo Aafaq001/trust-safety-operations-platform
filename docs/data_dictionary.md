@@ -1,0 +1,135 @@
+# Data Dictionary
+
+This document defines the entities the platform stores, their fields, constraints and relationships.
+
+**Implementation status:** Users and Reports are implemented as seed data in `data/seed/`. Moderators and Moderation actions are documented here and will be implemented in a later sprint.
+
+## Relationships at a glance
+
+```text
+Users 1 ──────< Reports (reporter_id)
+Users 1 ──────< Reports (reported_user_id)
+Users 1 ──────< Moderation actions
+Moderators 1 ─< Moderation actions
+Reports 1 ────< Moderation actions (optional link)
+Moderators 1 ─< Reports (assigned_moderator_id, added in a later sprint)
+```
+
+A report always has exactly one reporter and one reported user; those two must be different people. A moderation action always has one affected user and one moderator who performed it, and may reference the report that justified it.
+
+---
+
+## Entity 1: Users
+
+An account on the platform that can be reported and moderated. In the seed data, users are also the reporters.
+
+| Field | Type | Required | Example | Notes |
+|---|---|---|---|---|
+| id | Integer | Yes | 1001 | Primary key, assigned by the system |
+| username | String | Yes | user_alpha | Unique, non-empty |
+| country | String | Yes | Pakistan | Free text for now, normalized later |
+| account_status | Enum | Yes | active | One of `active`, `suspended`, `banned` |
+| warnings_count | Integer | Yes | 1 | Total warnings ever issued, `>= 0` |
+| bans_count | Integer | Yes | 0 | Total bans ever issued, `>= 0` |
+| is_banned | Boolean | Yes | false | Convenience flag; must be `true` only when `account_status` is `banned` |
+| created_at | Datetime | Yes | 2026-08-01T09:00:00Z | ISO 8601, UTC |
+
+**Design note:** account status is an enum rather than a boolean so the platform can distinguish `suspended` from `banned` without changing the schema later. `is_banned` exists only so common checks do not need to string-compare the status.
+
+**Constraints:**
+- `username` is unique and non-empty.
+- `warnings_count` and `bans_count` are never negative.
+- `is_banned` must agree with `account_status` (`banned` ⇔ `is_banned = true`).
+
+---
+
+## Entity 2: Reports
+
+A complaint submitted by one user against another. A report is the unit of work a moderator picks up.
+
+| Field | Type | Required | Example | Notes |
+|---|---|---|---|---|
+| id | Integer | Yes | 5001 | Primary key |
+| reporter_id | Integer | Yes | 1002 | Foreign key → `users.id` |
+| reported_user_id | Integer | Yes | 1001 | Foreign key → `users.id` |
+| category | Enum | Yes | harassment | See allowed values below |
+| description | String | Yes | Repeated abusive messages in chat. | Free text, non-empty |
+| severity | Enum | Yes | medium | One of `low`, `medium`, `high`, `critical` |
+| status | Enum | Yes | pending | One of `pending`, `under_review`, `resolved`, `dismissed` |
+| created_at | Datetime | Yes | 2026-09-05T12:30:00Z | ISO 8601, UTC |
+
+**Allowed categories:**
+
+```text
+harassment
+spam
+hate_speech
+sexual_content
+fraud
+impersonation
+```
+
+**Allowed severities:** `low`, `medium`, `high`, `critical`
+
+**Allowed statuses:** `pending`, `under_review`, `resolved`, `dismissed`
+
+**Constraints:**
+- `reporter_id` and `reported_user_id` must reference existing users.
+- `reporter_id` must not equal `reported_user_id` (no self-reports).
+- `category`, `severity` and `status` must be one of the allowed values.
+
+---
+
+## Entity 3: Moderators
+
+Employees who review reports and take enforcement actions. **Not yet implemented** — documented now so the data model is not redesigned later.
+
+| Field | Type | Required | Example | Notes |
+|---|---|---|---|---|
+| id | Integer | Yes | 2001 | Primary key |
+| username | String | Yes | mod_sarah | Unique login handle |
+| display_name | String | Yes | Sarah Khan | Shown in the UI and audit trail |
+| email | String | Yes | sarah@example.com | Work email, unique |
+| role | Enum | Yes | moderator | One of `moderator`, `senior_moderator`, `administrator` |
+| is_active | Boolean | Yes | true | Inactive moderators cannot be assigned work |
+| created_at | Datetime | Yes | 2026-08-01T09:00:00Z | ISO 8601, UTC |
+
+**Constraints:**
+- `username` and `email` are unique.
+- A moderator can be assigned many reports over time (one-to-many).
+- Only `active` moderators can receive new assignments or record actions.
+
+---
+
+## Entity 4: Moderation actions
+
+The enforcement record: what was decided, by whom, against whom, why and when. This is the core of the audit trail. **Not yet implemented** — documented now.
+
+| Field | Type | Required | Example | Notes |
+|---|---|---|---|---|
+| id | Integer | Yes | 9001 | Primary key |
+| user_id | Integer | Yes | 1003 | Foreign key → `users.id` (who was actioned) |
+| moderator_id | Integer | Yes | 2001 | Foreign key → `moderators.id` (who acted) |
+| report_id | Integer | No | 5003 | Foreign key → `reports.id`, when a single report justified it |
+| action | Enum | Yes | warning | One of `warning`, `suspension`, `ban`, `reinstatement`, `dismissal` |
+| reason | String | Yes | Third harassment report in 30 days. | Non-empty; shown in history and appeals |
+| created_at | Datetime | Yes | 2026-09-07T13:10:00Z | ISO 8601, UTC; never edited |
+
+**Constraints:**
+- `user_id` and `moderator_id` must reference existing records.
+- `report_id`, when present, must reference an existing report.
+- Actions are append-only: no updates, no deletes. Corrections are new actions (e.g. `reinstatement`).
+- `reason` is mandatory — an unexplained action is not auditable.
+
+---
+
+## Enumerated values summary
+
+| Enum | Values |
+|---|---|
+| account_status | active, suspended, banned |
+| report category | harassment, spam, hate_speech, sexual_content, fraud, impersonation |
+| report severity | low, medium, high, critical |
+| report status | pending, under_review, resolved, dismissed |
+| moderator role | moderator, senior_moderator, administrator |
+| moderation action | warning, suspension, ban, reinstatement, dismissal |
