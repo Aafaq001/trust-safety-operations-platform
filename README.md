@@ -59,15 +59,37 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 ```
 
+## Running the data layer
+
+The loader finds `data/seed/` relative to its own file, so it works from any
+working directory. From the repository root:
+
+```powershell
+$env:PYTHONPATH = "src"
+python -c "from trust_safety.data_loader import get_reports_for_user; print(get_reports_for_user(1003))"
+```
+
+Return-value contract: `get_user_by_id` / `get_report_by_id` return `None` when
+the record does not exist, `get_reports_for_user` returns an empty list, and
+`load_users` / `load_reports` raise `DataLoadError` for missing, unreadable or
+malformed files.
+
+## Running the tests
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
 ## Screenshots
 
 Screenshots will be added when the frontend is available.
 
 ## Project Status
 
-Currently in Sprint 0: foundation and project setup. The repository contains the project structure, product documentation, data model, synthetic seed data and a Python development environment. No application functionality exists yet.
-
-Next milestone: Sprint 1 — Python backend core (data loading, user and report logic, first API, tests).
+Currently in Sprint 1: data loading and retrieval. The repository contains the
+project structure, product documentation, data model, synthetic seed data, a
+Python development environment, and a tested JSON data-access layer
+(`src/trust_safety/data_loader.py`). No API exists yet.
 
 ## Disclaimer
 
