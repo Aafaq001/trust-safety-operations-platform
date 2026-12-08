@@ -1,4 +1,4 @@
-"""Tests for the JSON-backed data loading layer."""
+"""Tests for the JSON-backed data loading and retrieval layer."""
 
 import sys
 import tempfile
@@ -12,60 +12,69 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from trust_safety.data_loader import (  # noqa: E402
     DataLoadError,
     get_report_by_id,
-    get_reports_against_user,
+    get_reports_for_user,
     get_user_by_id,
     load_reports,
     load_users,
 )
 
 
-class SeedDataLoadTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.users = load_users()
-        cls.reports = load_reports()
-
+class LoadingTests(unittest.TestCase):
     def test_load_users_returns_seed_users(self):
-        self.assertEqual(len(self.users), 12)
-        for user in self.users:
-            with self.subTest(user=user.get("id")):
-                self.assertIsInstance(user, dict)
+        users = load_users()
+        self.assertEqual(len(users), 13)
+        self.assertTrue(all(isinstance(user, dict) for user in users))
 
     def test_load_reports_returns_seed_reports(self):
-        self.assertEqual(len(self.reports), 16)
-        for report in self.reports:
-            with self.subTest(report=report.get("id")):
-                self.assertIsInstance(report, dict)
+        reports = load_reports()
+        self.assertEqual(len(reports), 16)
+        self.assertTrue(all(isinstance(report, dict) for report in reports))
 
-    def test_get_user_by_id_found(self):
-        user = get_user_by_id(self.users, 1001)
+
+class RetrievalTests(unittest.TestCase):
+    def test_get_user_by_id_returns_existing_user(self):
+        user = get_user_by_id(1001)
         self.assertIsNotNone(user)
         self.assertEqual(user["username"], "user_alpha")
 
-    def test_get_user_by_id_missing_returns_none(self):
-        self.assertIsNone(get_user_by_id(self.users, 9999))
+    def test_get_user_by_id_returns_none_for_unknown_id(self):
+        self.assertIsNone(get_user_by_id(9999))
 
-    def test_get_report_by_id_found(self):
-        report = get_report_by_id(self.reports, 5001)
+    def test_get_report_by_id_returns_existing_report(self):
+        report = get_report_by_id(5001)
         self.assertIsNotNone(report)
         self.assertEqual(report["reported_user_id"], 1001)
 
-    def test_get_report_by_id_missing_returns_none(self):
-        self.assertIsNone(get_report_by_id(self.reports, 9999))
+    def test_get_report_by_id_returns_none_for_unknown_id(self):
+        self.assertIsNone(get_report_by_id(9999))
 
-    def test_reports_against_repeat_offender(self):
-        reports = get_reports_against_user(self.reports, 1003)
+
+class ReportsForUserTests(unittest.TestCase):
+    def test_finds_reports_where_user_is_reporter(self):
+        reports = get_reports_for_user(1004)
+        report_ids = {report["id"] for report in reports}
+        self.assertEqual(report_ids, {5003, 5008})
+        self.assertTrue(all(r["reporter_id"] == 1004 for r in reports))
+
+    def test_finds_reports_where_user_is_reported(self):
+        reports = get_reports_for_user(1003)
         self.assertEqual(len(reports), 4)
         self.assertTrue(all(r["reported_user_id"] == 1003 for r in reports))
 
-    def test_reports_against_clean_user_is_empty(self):
-        self.assertEqual(get_reports_against_user(self.reports, 1007), [])
+    def test_finds_reports_in_both_directions(self):
+        reports = get_reports_for_user(1001)
+        report_ids = {report["id"] for report in reports}
+        # 5001: 1001 was reported; 5006 and 5013: 1001 was the reporter.
+        self.assertEqual(report_ids, {5001, 5006, 5013})
 
-    def test_reports_against_unknown_user_is_empty(self):
-        self.assertEqual(get_reports_against_user(self.reports, 999999), [])
+    def test_user_with_no_associated_reports_returns_empty_list(self):
+        self.assertEqual(get_reports_for_user(1013), [])
+
+    def test_unknown_user_returns_empty_list(self):
+        self.assertEqual(get_reports_for_user(9999), [])
 
 
-class DataLoadFailureTests(unittest.TestCase):
+class LoadFailureTests(unittest.TestCase):
     def test_missing_users_file_raises(self):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(DataLoadError) as ctx:

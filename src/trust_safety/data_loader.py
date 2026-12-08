@@ -1,9 +1,20 @@
-"""Read-only access to the platform's seed data.
+"""Data access layer for the platform's synthetic seed data.
 
 Sprint 1 has no database yet: users and reports live in JSON files under
 ``data/seed``. This module is the only place that knows those file names,
-formats and failure modes, so the business logic in later sprints can move
-to PostgreSQL without changing its own code.
+formats and failure modes, so business logic in later sprints can move to
+PostgreSQL without changing its own code.
+
+Return-value contract (deliberate, applied consistently):
+
+- ``load_users`` / ``load_reports`` return a list of records and raise
+  :class:`DataLoadError` when the file is missing, unreadable, not valid
+  JSON, or not a JSON array of objects.
+- ``get_user_by_id`` / ``get_report_by_id`` return the record, or ``None``
+  when no record with that ID exists.
+- ``get_reports_for_user`` returns a list, which is empty when the user has
+  no associated reports. "Not found" and "nothing to return" are expected
+  states, not exceptions; the API layer will translate them later.
 """
 
 from __future__ import annotations
@@ -39,23 +50,29 @@ def load_reports(data_dir: Path | str = DEFAULT_DATA_DIR) -> list[Record]:
     return _load_records(Path(data_dir) / "reports.json")
 
 
-def get_user_by_id(users: list[Record], user_id: int) -> Record | None:
+def get_user_by_id(user_id: int) -> Record | None:
     """Return the user whose ``id`` is ``user_id``, or ``None`` if absent."""
-    return next((user for user in users if user.get("id") == user_id), None)
+    return next((user for user in load_users() if user.get("id") == user_id), None)
 
 
-def get_report_by_id(reports: list[Record], report_id: int) -> Record | None:
+def get_report_by_id(report_id: int) -> Record | None:
     """Return the report whose ``id`` is ``report_id``, or ``None`` if absent."""
-    return next((report for report in reports if report.get("id") == report_id), None)
+    return next((report for report in load_reports() if report.get("id") == report_id), None)
 
 
-def get_reports_against_user(reports: list[Record], user_id: int) -> list[Record]:
-    """Return every report whose ``reported_user_id`` is ``user_id``.
+def get_reports_for_user(user_id: int) -> list[Record]:
+    """Return every report involving ``user_id`` in either direction.
 
-    Returns an empty list when the user has never been reported, so callers
-    do not need to treat "no reports" as an error.
+    A user can submit reports (``reporter_id``), be reported
+    (``reported_user_id``), or both, so this covers all cases. An empty list
+    means the user has no associated reports.
     """
-    return [report for report in reports if report.get("reported_user_id") == user_id]
+    return [
+        report
+        for report in load_reports()
+        if report.get("reporter_id") == user_id
+        or report.get("reported_user_id") == user_id
+    ]
 
 
 def _load_records(path: Path) -> list[Record]:
