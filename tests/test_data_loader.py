@@ -109,6 +109,14 @@ class LoadFailureTests(unittest.TestCase):
                 load_users(tmp)
         self.assertIn("array of objects", str(ctx.exception))
 
+    def test_invalid_utf8_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # 0xFF is never valid in UTF-8.
+            (Path(tmp) / "users.json").write_bytes(b'[{"id": 1, "username": "bad\xff"}]')
+            with self.assertRaises(DataLoadError) as ctx:
+                load_users(tmp)
+        self.assertIn("not valid UTF-8", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
