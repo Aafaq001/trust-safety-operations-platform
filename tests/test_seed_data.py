@@ -63,6 +63,25 @@ class SeedDataTests(unittest.TestCase):
                 self.assertIn(report["status"], REPORT_STATUSES)
                 self.assertTrue(report["description"].strip())
 
+    def test_all_enum_values_covered(self):
+        categories = {report["category"] for report in REPORTS}
+        severities = {report["severity"] for report in REPORTS}
+        statuses = {report["status"] for report in REPORTS}
+        account_statuses = {user["account_status"] for user in USERS}
+
+        for category in sorted(CATEGORIES):
+            with self.subTest(category=category):
+                self.assertIn(category, categories, "dataset must exercise every category")
+        for severity in sorted(SEVERITIES):
+            with self.subTest(severity=severity):
+                self.assertIn(severity, severities, "dataset must exercise every severity")
+        for status in sorted(REPORT_STATUSES):
+            with self.subTest(status=status):
+                self.assertIn(status, statuses, "dataset must exercise every report status")
+        for status in sorted(ACCOUNT_STATUSES):
+            with self.subTest(account_status=status):
+                self.assertIn(status, account_statuses, "dataset must exercise every account status")
+
     def test_required_scenarios_present(self):
         reports_against = Counter(report["reported_user_id"] for report in REPORTS)
         categories_against = defaultdict(set)
