@@ -108,6 +108,23 @@ python -m unittest discover -s tests -p "test_action_history_service.py" -v
 python -m unittest discover -s tests -v
 ```
 
+## Integration testing
+
+`tests/test_moderation_workflows.py` exercises the complete moderation
+workflow with the real service implementations: assign a pending report to an
+active moderator, record a decision, append the matching moderation action,
+and read the user's moderation history. Failure-path tests prove that a
+rejected assignment, decision or action recording leaves the report, the
+action collection and the seed files untouched.
+
+The services are in-memory and normally load their own data, so the
+integration tests load the seed data once and patch each service module's
+`load_*` references to return the same shared collections. Only the
+data-loading boundary is replaced — never the services themselves. This
+mirrors how a persistent repository will inject shared state in a later
+sprint; database persistence does not exist yet, and the seed JSON files are
+never written (verified with SHA-256 digests).
+
 ## Screenshots
 
 Screenshots will be added when the frontend is available.
