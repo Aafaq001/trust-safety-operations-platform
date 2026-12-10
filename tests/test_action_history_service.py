@@ -191,6 +191,30 @@ class ValidationFailureTests(ActionHistoryTestCase):
         actions = [self.action(1)]
         self.assert_rejected(InvalidModerationActionError, actions, reason="   ")
 
+    def test_non_list_actions_raises(self):
+        with self.assertRaises(InvalidModerationActionError):
+            self.record({"not": "a list"})
+
+    def test_boolean_user_id_raises(self):
+        actions = [self.action(1)]
+        self.assert_rejected(InvalidModerationActionError, actions, user_id=True)
+
+    def test_boolean_moderator_id_raises(self):
+        actions = [self.action(1)]
+        self.assert_rejected(InvalidModerationActionError, actions, moderator_id=False)
+
+    def test_non_integer_user_id_raises(self):
+        actions = [self.action(1)]
+        self.assert_rejected(InvalidModerationActionError, actions, user_id="1001")
+
+    def test_non_integer_report_id_raises(self):
+        actions = [self.action(1)]
+        self.assert_rejected(InvalidModerationActionError, actions, report_id="5001")
+
+    def test_boolean_report_id_raises(self):
+        actions = [self.action(1)]
+        self.assert_rejected(InvalidModerationActionError, actions, report_id=True)
+
 
 class HistoryRetrievalTests(ActionHistoryTestCase):
     def spec_example_actions(self):
