@@ -2,7 +2,7 @@
 
 This document defines the entities the platform stores, their fields, constraints and relationships.
 
-**Implementation status:** Users and Reports are implemented as seed data in `data/seed/`. Moderators and Moderation actions are documented here and will be implemented in a later sprint.
+**Implementation status:** Users, Reports and Moderators are implemented as seed data in `data/seed/`. Moderation actions are documented here and will be implemented in a later sprint.
 
 ## Relationships at a glance
 
@@ -86,7 +86,7 @@ impersonation
 
 ## Entity 3: Moderators
 
-Employees who review reports and take enforcement actions. **Not yet implemented** — documented now so the data model is not redesigned later.
+Employees who review reports and take enforcement actions. Implemented as seed data in `data/seed/moderators.json`.
 
 | Field | Type | Required | Example | Notes |
 |---|---|---|---|---|
