@@ -10,12 +10,17 @@ It is built as a portfolio project around a real operational problem the author 
 
 ## Features
 
-Planned capabilities — none of these are implemented yet:
+Implemented so far:
 
-- User management
-- Report management
-- Moderation case management
-- Enforcement history
+- User, report and moderator data loading from JSON seed data
+- Report assignment to active moderators
+- Moderation decisions with mandatory reasons
+- Append-only moderation action history (in memory)
+
+Longer-term planned capabilities (not implemented yet):
+
+- User management and account administration
+- Expanded report and case management
 - Moderation analytics
 - AI-assisted moderation
 
