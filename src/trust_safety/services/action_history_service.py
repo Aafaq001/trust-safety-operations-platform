@@ -56,8 +56,9 @@ def record_moderation_action(
 
     The collection is left untouched if any validation fails.
     """
-    if not isinstance(action, str) or not isinstance(reason, str):
-        raise InvalidModerationActionError("Action and reason must be strings.")
+    _validate_argument_types(
+        actions, user_id, moderator_id, action, reason, report_id
+    )
 
     users = load_users()
     user = next((item for item in users if item.get("id") == user_id), None)
@@ -124,3 +125,31 @@ def get_actions_for_user(actions: list[Record], user_id: int) -> list[Record]:
     matching = [item for item in actions if item.get("user_id") == user_id]
     matching.sort(key=lambda item: item["created_at"])
     return [dict(item) for item in matching]
+
+
+def _validate_argument_types(
+    actions: list[Record],
+    user_id: int,
+    moderator_id: int,
+    action: str,
+    reason: str,
+    report_id: int | None,
+) -> None:
+    if not isinstance(actions, list):
+        raise InvalidModerationActionError("actions must be a list.")
+
+    # bool is a subclass of int, so bools must be excluded explicitly.
+    if isinstance(user_id, bool) or not isinstance(user_id, int):
+        raise InvalidModerationActionError("user_id must be an integer.")
+    if isinstance(moderator_id, bool) or not isinstance(moderator_id, int):
+        raise InvalidModerationActionError("moderator_id must be an integer.")
+
+    if not isinstance(action, str):
+        raise InvalidModerationActionError("action must be a string.")
+    if not isinstance(reason, str):
+        raise InvalidModerationActionError("reason must be a string.")
+
+    if report_id is not None and (
+        isinstance(report_id, bool) or not isinstance(report_id, int)
+    ):
+        raise InvalidModerationActionError("report_id must be an integer or None.")
