@@ -11,6 +11,7 @@ from unittest import mock
 # importable when tests run from the repository root.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from trust_safety.data_loader import load_moderators, load_reports  # noqa: E402
 from trust_safety.services import assignment_service, decision_service  # noqa: E402
 from trust_safety.services.assignment_service import assign_report  # noqa: E402
 from trust_safety.services.decision_service import (  # noqa: E402
@@ -199,6 +200,28 @@ class SeedFileIntegrityTests(unittest.TestCase):
         before = self.seed_digests()
         with self.assertRaises(DecisionError):
             make_decision(5003, 2001, "ban", "Real seed data must stay untouched.")
+        self.assertEqual(self.seed_digests(), before)
+
+    def test_seed_files_unchanged_after_successful_decision(self):
+        reports = load_reports()
+        moderators = load_moderators()
+        report = next(item for item in reports if item.get("id") == 5001)
+        report["assigned_moderator_id"] = 2001
+        report["status"] = "under_review"
+
+        before = self.seed_digests()
+        with (
+            mock.patch.object(
+                decision_service, "load_reports", return_value=reports
+            ),
+            mock.patch.object(
+                decision_service, "load_moderators", return_value=moderators
+            ),
+        ):
+            result = make_decision(
+                5001, 2001, "ban", "Confirmed coordinated abuse in live rooms."
+            )
+        self.assertEqual(result["status"], "resolved")
         self.assertEqual(self.seed_digests(), before)
 
 
