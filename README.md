@@ -26,13 +26,18 @@ Longer-term planned capabilities (not implemented yet):
 
 ## Technology Stack
 
+In use:
+
 - Python
+- SQLAlchemy 2.x (SQLite for local development)
+- `unittest`
+
+Planned (not implemented yet):
+
 - FastAPI
 - PostgreSQL
-- SQLAlchemy
 - React
 - TypeScript
-- pytest
 - Docker
 
 ## Project Architecture
@@ -46,6 +51,7 @@ trust-safety-operations-platform/
 ├── src/
 │   └── trust_safety/
 │       ├── data_loader.py
+│       ├── db/          Database engine, session factory and ORM models
 │       └── services/    Assignment, decision and action-history rules
 ├── tests/               Automated tests
 ├── .gitignore
@@ -96,6 +102,33 @@ Current limitation: the services operate on in-memory data. Moderation action
 history is not persisted between program executions, and the seed JSON files
 are never written.
 
+## Database
+
+`src/trust_safety/db/` contains the SQLAlchemy 2.x foundation: a database URL,
+an engine factory, a session factory, a shared declarative base and four ORM
+models (`User`, `Moderator`, `Report`, `ModerationAction`) with foreign keys
+and CHECK constraints. Local development uses SQLite at `trust_safety.db` in
+the repository root, which is git-ignored. The models avoid SQLite-only SQL so
+PostgreSQL can be used later.
+
+Initialize the local database (creates the four tables):
+
+```powershell
+$env:PYTHONPATH = "src"
+python -c "from trust_safety.db.database import make_engine, create_tables; create_tables(make_engine())"
+```
+
+**Database-backed business services are not implemented yet.** The assignment,
+decision and action-history services still read the JSON seed data; the ORM
+models only define the schema that later parts will use.
+
+Run the database tests:
+
+```powershell
+python -m unittest discover -s tests -p "test_database.py" -v
+python -m unittest discover -s tests -p "test_models.py" -v
+```
+
 Run a single test module:
 
 ```powershell
@@ -131,12 +164,13 @@ Screenshots will be added when the frontend is available.
 
 ## Project Status
 
-Currently in Sprint 2: Trust & Safety business logic, in plain Python with
-tests. The repository contains the project structure, product documentation,
-data model, synthetic seed data (including moderators), a tested JSON
-data-access layer, and in-memory services for report assignment, moderation
-decisions and append-only action history. No API or persistent database exists
-yet; action history is not persisted between program executions.
+Currently in Sprint 3, Part 1: the database foundation. The repository
+contains the project structure, product documentation, data model, synthetic
+seed data, a tested JSON data-access layer, in-memory services for report
+assignment, moderation decisions and append-only action history, and the
+SQLAlchemy engine, session factory and ORM models with database-enforced
+constraints. The business services do not use the database yet, there is no
+API, and action history is still not persisted between program executions.
 
 ## Disclaimer
 

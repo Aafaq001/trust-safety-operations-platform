@@ -2,7 +2,7 @@
 
 This document defines the entities the platform stores, their fields, constraints and relationships.
 
-**Implementation status:** Users, Reports and Moderators are implemented as seed data in `data/seed/`. Moderation actions are implemented as an in-memory, append-only service (`src/trust_safety/services/action_history_service.py`); persistent storage arrives in a later sprint.
+**Implementation status:** All four entities now have SQLAlchemy ORM models in `src/trust_safety/db/models.py`, and the database enforces their structural constraints (types, enums, uniqueness, foreign keys, numeric ranges, self-report prevention). Users, Reports and Moderators are still loaded from the JSON seed data in `data/seed/`; moderation actions are still produced by the in-memory, append-only service (`src/trust_safety/services/action_history_service.py`). The business services do not use the database yet; a later part moves them onto it.
 
 ## Relationships at a glance
 
@@ -78,9 +78,9 @@ impersonation
 - `reporter_id` and `reported_user_id` must reference existing users.
 - `reporter_id` must not equal `reported_user_id` (no self-reports).
 - `category`, `severity` and `status` must be one of the allowed values.
-- `assigned_moderator_id`, when present, must reference an existing moderator with `is_active = true`.
+- `assigned_moderator_id`, when present, must reference an existing moderator. That the moderator is active is a business rule enforced by the assignment service, not by the foreign key.
 - A report has at most one active assignee. Reassigning a report replaces `assigned_moderator_id`; the history of assignment changes belongs in the audit log, not in overwritten report rows.
-- The column is documented now and will be added to the schema in the sprint that implements case assignment; Sprint 0 seed reports leave it absent (unassigned).
+- The SQLAlchemy `Report` model includes this column; seed reports omit it and are treated as unassigned.
 
 ---
 
@@ -101,7 +101,7 @@ Employees who review reports and take enforcement actions. Implemented as seed d
 **Constraints:**
 - `username` and `email` are unique.
 - A moderator can be assigned many reports over time (one-to-many).
-- Only `active` moderators can receive new assignments or record actions.
+- Only active moderators can receive new assignments or record actions (enforced by the services, not by a foreign key).
 
 ---
 
@@ -137,3 +137,23 @@ The enforcement record: what was decided, by whom, against whom, why and when. T
 | report status | pending, under_review, resolved, dismissed |
 | moderator role | moderator, senior_moderator, administrator |
 | moderation action | warning, suspension, ban, reinstatement, dismissal |
+
+---
+
+## Database enforcement (Sprint 3)
+
+The ORM models (`src/trust_safety/db/models.py`) enforce these rules in the database itself:
+
+- Unique `users.username`, `moderators.username` and `moderators.email`.
+- Allowed values for account status, moderator role, report category, report severity, report status and moderation action.
+- `reporter_id != reported_user_id` (no self-reports).
+- `warnings_count >= 0` and `bans_count >= 0`.
+- `is_banned` agrees with `account_status` (`banned` ⇔ `is_banned = true`).
+- Every foreign key references an existing record; SQLite connections enable `PRAGMA foreign_keys=ON`.
+- Moderation `reason` is not empty or whitespace-only.
+
+These rules remain enforced by application services, because they depend on workflow context rather than a single row:
+
+- Only active moderators may receive assignments or record actions.
+- Report transitions: only `pending` reports can be assigned, only the assigned moderator can decide, only `under_review` reports accept a decision.
+- Action history is append-only: the service offers no update or delete operations.
