@@ -39,7 +39,10 @@ class LoadingTests(unittest.TestCase):
         self.assertEqual(len({m["username"] for m in moderators}), len(moderators))
         self.assertEqual(len({m["email"] for m in moderators}), len(moderators))
         self.assertTrue(any(not m["is_active"] for m in moderators))
-        self.assertGreater(len({m["role"] for m in moderators}), 1)
+        self.assertEqual(
+            {m["role"] for m in moderators},
+            {"moderator", "senior_moderator", "administrator"},
+        )
 
 
 class RetrievalTests(unittest.TestCase):
