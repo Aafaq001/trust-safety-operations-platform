@@ -14,6 +14,7 @@ from trust_safety.data_loader import (  # noqa: E402
     get_report_by_id,
     get_reports_for_user,
     get_user_by_id,
+    load_moderators,
     load_reports,
     load_users,
 )
@@ -29,6 +30,16 @@ class LoadingTests(unittest.TestCase):
         reports = load_reports()
         self.assertEqual(len(reports), 16)
         self.assertTrue(all(isinstance(report, dict) for report in reports))
+
+    def test_load_moderators_returns_seed_moderators(self):
+        moderators = load_moderators()
+        self.assertGreaterEqual(len(moderators), 4)
+        self.assertTrue(all(isinstance(moderator, dict) for moderator in moderators))
+        self.assertEqual(len({m["id"] for m in moderators}), len(moderators))
+        self.assertEqual(len({m["username"] for m in moderators}), len(moderators))
+        self.assertEqual(len({m["email"] for m in moderators}), len(moderators))
+        self.assertTrue(any(not m["is_active"] for m in moderators))
+        self.assertGreater(len({m["role"] for m in moderators}), 1)
 
 
 class RetrievalTests(unittest.TestCase):
@@ -116,6 +127,27 @@ class LoadFailureTests(unittest.TestCase):
             with self.assertRaises(DataLoadError) as ctx:
                 load_users(tmp)
         self.assertIn("not valid UTF-8", str(ctx.exception))
+
+    def test_missing_moderators_file_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(DataLoadError) as ctx:
+                load_moderators(tmp)
+        self.assertIn("moderators.json", str(ctx.exception))
+        self.assertIn("not found", str(ctx.exception))
+
+    def test_malformed_moderators_json_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "moderators.json").write_text("[{broken", encoding="utf-8")
+            with self.assertRaises(DataLoadError) as ctx:
+                load_moderators(tmp)
+        self.assertIn("not valid JSON", str(ctx.exception))
+
+    def test_moderators_invalid_structure_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "moderators.json").write_text('{"id": 2001}', encoding="utf-8")
+            with self.assertRaises(DataLoadError) as ctx:
+                load_moderators(tmp)
+        self.assertIn("array of objects", str(ctx.exception))
 
 
 if __name__ == "__main__":
