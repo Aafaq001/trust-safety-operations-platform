@@ -36,10 +36,12 @@ Planned capabilities — none of these are implemented yet:
 trust-safety-operations-platform/
 │
 ├── data/
-│   └── seed/            Synthetic starting data (users, reports)
+│   └── seed/            Synthetic starting data (users, reports, moderators)
 ├── docs/                Product brief and data dictionary
 ├── src/
-│   └── trust_safety/    Application code (src layout)
+│   └── trust_safety/
+│       ├── data_loader.py
+│       └── services/    Assignment, decision and action-history rules
 ├── tests/               Automated tests
 ├── .gitignore
 ├── README.md
@@ -74,6 +76,27 @@ the record does not exist, `get_reports_for_user` returns an empty list, and
 `load_users` / `load_reports` raise `DataLoadError` for missing, unreadable or
 malformed files.
 
+## Business services
+
+Trust & Safety rules live in `src/trust_safety/services/`, separate from data
+access:
+
+| Service | Public functions | Purpose |
+|---|---|---|
+| `assignment_service` | `assign_report` | Assign a pending report to an active moderator |
+| `decision_service` | `make_decision` | Record warning, suspension, ban or dismissal on an assigned report |
+| `action_history_service` | `record_moderation_action`, `get_actions_for_user` | Append audit records and read a user's history, oldest first |
+
+Current limitation: the services operate on in-memory data. Moderation action
+history is not persisted between program executions, and the seed JSON files
+are never written.
+
+Run a single test module:
+
+```powershell
+python -m unittest discover -s tests -p "test_action_history_service.py" -v
+```
+
 ## Running the tests
 
 ```powershell
@@ -86,10 +109,12 @@ Screenshots will be added when the frontend is available.
 
 ## Project Status
 
-Currently in Sprint 1: data loading and retrieval. The repository contains the
-project structure, product documentation, data model, synthetic seed data, a
-Python development environment, and a tested JSON data-access layer
-(`src/trust_safety/data_loader.py`). No API exists yet.
+Currently in Sprint 2: Trust & Safety business logic, in plain Python with
+tests. The repository contains the project structure, product documentation,
+data model, synthetic seed data (including moderators), a tested JSON
+data-access layer, and in-memory services for report assignment, moderation
+decisions and append-only action history. No API or persistent database exists
+yet; action history is not persisted between program executions.
 
 ## Disclaimer
 

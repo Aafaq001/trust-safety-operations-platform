@@ -2,7 +2,7 @@
 
 This document defines the entities the platform stores, their fields, constraints and relationships.
 
-**Implementation status:** Users, Reports and Moderators are implemented as seed data in `data/seed/`. Moderation actions are documented here and will be implemented in a later sprint.
+**Implementation status:** Users, Reports and Moderators are implemented as seed data in `data/seed/`. Moderation actions are implemented as an in-memory, append-only service (`src/trust_safety/services/action_history_service.py`); persistent storage arrives in a later sprint.
 
 ## Relationships at a glance
 
@@ -107,7 +107,7 @@ Employees who review reports and take enforcement actions. Implemented as seed d
 
 ## Entity 4: Moderation actions
 
-The enforcement record: what was decided, by whom, against whom, why and when. This is the core of the audit trail. **Not yet implemented** — documented now.
+The enforcement record: what was decided, by whom, against whom, why and when. This is the core of the audit trail. Implemented in memory as an append-only collection; records are not persisted between program executions.
 
 | Field | Type | Required | Example | Notes |
 |---|---|---|---|---|
