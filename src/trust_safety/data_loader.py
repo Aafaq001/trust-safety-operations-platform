@@ -1,15 +1,15 @@
 """Data access layer for the platform's synthetic seed data.
 
-Sprint 1 has no database yet: users and reports live in JSON files under
-``data/seed``. This module is the only place that knows those file names,
-formats and failure modes, so business logic in later sprints can move to
-PostgreSQL without changing its own code.
+Sprint 1 has no database yet: users, reports and moderators live in JSON
+files under ``data/seed``. This module is the only place that knows those
+file names, formats and failure modes, so business logic in later sprints can
+move to PostgreSQL without changing its own code.
 
 Return-value contract (deliberate, applied consistently):
 
-- ``load_users`` / ``load_reports`` return a list of records and raise
-  :class:`DataLoadError` when the file is missing, unreadable, not valid
-  JSON, or not a JSON array of objects.
+- ``load_users`` / ``load_reports`` / ``load_moderators`` return a list of
+  records and raise :class:`DataLoadError` when the file is missing,
+  unreadable, not valid JSON, or not a JSON array of objects.
 - ``get_user_by_id`` / ``get_report_by_id`` return the record, or ``None``
   when no record with that ID exists.
 - ``get_reports_for_user`` returns a list, which is empty when the user has
@@ -48,6 +48,15 @@ def load_reports(data_dir: Path | str = DEFAULT_DATA_DIR) -> list[Record]:
     :func:`load_users`.
     """
     return _load_records(Path(data_dir) / "reports.json")
+
+
+def load_moderators(data_dir: Path | str = DEFAULT_DATA_DIR) -> list[Record]:
+    """Return every moderator record from ``moderators.json``.
+
+    Raises :class:`DataLoadError` under the same conditions as
+    :func:`load_users`.
+    """
+    return _load_records(Path(data_dir) / "moderators.json")
 
 
 def get_user_by_id(user_id: int) -> Record | None:
