@@ -107,7 +107,7 @@ Employees who review reports and take enforcement actions. Implemented as seed d
 
 ## Entity 4: Moderation actions
 
-The enforcement record: what was decided, by whom, against whom, why and when. This is the core of the audit trail. Rows are persisted in the database and created only through the action-history service, whose interface is append-only. The transactional workflow service creates the matching action in the same transaction as the decision, so a resolved or dismissed report always has its audit row.
+The enforcement record: what was decided, by whom, against whom, why and when. This is the core of the audit trail. Rows are persisted in the database and created only through the action-history service, whose interface is append-only. When a report is processed through `workflow_service.process_report`, its decision and matching audit action are committed in the same transaction. If either operation fails, neither change is persisted.
 
 | Field | Type | Required | Example | Notes |
 |---|---|---|---|---|

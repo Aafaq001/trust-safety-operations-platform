@@ -104,11 +104,14 @@ access:
 | `action_history_service` | `record_moderation_action(...)`, `get_actions_for_user(session, user_id)` | Append audit records and read a user's history, oldest first |
 | `workflow_service` | `process_report(session, report_id, moderator_id, decision, reason)` | Run assignment, decision and audit recording in one transaction |
 
-Each function takes a caller-supplied SQLAlchemy `Session`. Services read and
-write through the repositories, call `flush()` so violations surface
-immediately, and never `commit()` or close the session — the caller decides
-whether to commit or roll back. A rejected call writes nothing. The JSON seed
-files are only an import source; they are never modified by services.
+Each function takes a caller-supplied SQLAlchemy `Session`. The three
+lower-level services read and write through the repositories, call `flush()`
+so violations surface immediately, and never `commit()` or close the session —
+the caller decides whether to commit or roll back. `workflow_service.process_report`
+is the deliberate exception: it owns its transaction with `session.begin()` and
+commits or rolls it back, while session creation and closing still belong to
+the caller. A rejected call writes nothing. The JSON seed files are only an
+import source; they are never modified by services.
 
 ### Transactional workflow
 
