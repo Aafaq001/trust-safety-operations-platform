@@ -1,19 +1,20 @@
-"""Tests for the append-only moderation action history service."""
+"""Tests for the database-backed append-only moderation action history."""
 
-import copy
-import hashlib
-import sys
-import unittest
-from datetime import datetime, timedelta
-from pathlib import Path
-from unittest import mock
+from datetime import datetime, timezone
 
-# The project uses a src layout and is not packaged yet, so make the package
-# importable when tests run from the repository root.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from repository_support import (
+    RepositoryTestCase,
+    moderation_action,
+    moderator,
+    report,
+    seed_digests,
+    table_counts,
+    user,
+)
 
-from trust_safety.services import action_history_service  # noqa: E402
-from trust_safety.services.action_history_service import (  # noqa: E402
+from trust_safety.db.models import ModerationAction
+from trust_safety.seed_importer import import_seed_data
+from trust_safety.services.action_history_service import (
     ActionModeratorNotFoundError,
     ActionReportNotFoundError,
     ActionUserNotFoundError,
@@ -22,9 +23,9 @@ from trust_safety.services.action_history_service import (  # noqa: E402
     record_moderation_action,
 )
 
-SEED_DIR = Path(__file__).resolve().parents[1] / "data" / "seed"
+VALID_REASON = "Repeated use of prohibited language in live rooms."
 
-RECORD_FIELDS = {
+RECORD_FIELDS = (
     "id",
     "user_id",
     "moderator_id",
@@ -32,273 +33,296 @@ RECORD_FIELDS = {
     "action",
     "reason",
     "created_at",
-}
-
-VALID_REASON = "Repeated use of prohibited language in live rooms."
+)
 
 
-class ActionHistoryTestCase(unittest.TestCase):
-    """Shared fixtures: two users, one active and one inactive moderator."""
+class ActionHistoryTestCase(RepositoryTestCase):
+    """Two users, two active moderators, one inactive moderator, two reports."""
 
     def setUp(self):
-        self.users = [
-            {"id": 1001, "username": "user_alpha"},
-            {"id": 1002, "username": "user_beta"},
-        ]
-        self.moderators = [
-            {"id": 2001, "username": "mod_sarah", "is_active": True},
-            {"id": 2004, "username": "mod_omar", "is_active": False},
-        ]
-        self.reports = [
-            {"id": 5001, "reported_user_id": 1001, "assigned_moderator_id": 2001},
-            {"id": 5002, "reported_user_id": 1002, "assigned_moderator_id": 2002},
-        ]
+        super().setUp()
+        self.session.add_all(
+            [
+                user(1001, "user_alpha"),
+                user(1002, "user_beta"),
+                moderator(2001, "mod_sarah"),
+                moderator(2002, "mod_daniel"),
+                moderator(2004, "mod_omar", is_active=False),
+            ]
+        )
+        self.session.flush()
+        self.session.add_all(
+            [
+                report(
+                    5001,
+                    reporter_id=1002,
+                    reported_user_id=1001,
+                    assigned_moderator_id=2001,
+                ),
+                report(
+                    5002,
+                    reporter_id=1001,
+                    reported_user_id=1002,
+                    assigned_moderator_id=2002,
+                ),
+            ]
+        )
+        self.session.commit()
 
-    def record(self, actions, **overrides):
-        kwargs = {
+    def record(self, **overrides):
+        values = {
             "user_id": 1001,
             "moderator_id": 2001,
             "action": "warning",
             "reason": VALID_REASON,
             "report_id": 5001,
         }
-        kwargs.update(overrides)
-        with (
-            mock.patch.object(
-                action_history_service, "load_users", return_value=self.users
-            ),
-            mock.patch.object(
-                action_history_service, "load_moderators", return_value=self.moderators
-            ),
-            mock.patch.object(
-                action_history_service, "load_reports", return_value=self.reports
-            ),
-        ):
-            return record_moderation_action(actions, **kwargs)
+        values.update(overrides)
+        return record_moderation_action(self.session, **values)
 
-    def assert_rejected(self, exception, actions, **overrides):
-        snapshot = copy.deepcopy(actions)
+    def action_count(self):
+        return table_counts(self.session)["moderation_actions"]
+
+    def assert_rejected(self, exception, **overrides):
+        count_before = self.action_count()
         with self.assertRaises(exception):
-            self.record(actions, **overrides)
-        self.assertEqual(actions, snapshot)
-
-    @staticmethod
-    def action(action_id, user_id=1001, created_at="2026-01-01T10:00:00+00:00"):
-        return {
-            "id": action_id,
-            "user_id": user_id,
-            "moderator_id": 2001,
-            "report_id": None,
-            "action": "warning",
-            "reason": f"Reason for action {action_id}.",
-            "created_at": created_at,
-        }
+            self.record(**overrides)
+        self.assertEqual(self.action_count(), count_before)
 
 
 class SuccessfulRecordingTests(ActionHistoryTestCase):
     def test_each_supported_action_is_recorded(self):
-        for supported in ("warning", "suspension", "ban", "reinstatement", "dismissal"):
+        for supported in (
+            "warning",
+            "suspension",
+            "ban",
+            "reinstatement",
+            "dismissal",
+        ):
             with self.subTest(action=supported):
-                actions = []
-                result = self.record(actions, action=supported)
-                self.assertEqual(result["action"], supported)
-                self.assertEqual(len(actions), 1)
+                result = self.record(action=supported)
+                self.assertEqual(result.action, supported)
+                self.assertIsNotNone(result.id)
 
-    def test_record_has_exactly_the_seven_required_fields(self):
-        result = self.record([])
-        self.assertEqual(set(result), RECORD_FIELDS)
+    def test_record_has_the_seven_required_fields(self):
+        result = self.record()
+        for field in RECORD_FIELDS:
+            self.assertTrue(hasattr(result, field), field)
 
     def test_record_preserves_user_moderator_reason_and_report(self):
-        result = self.record([])
-        self.assertEqual(result["user_id"], 1001)
-        self.assertEqual(result["moderator_id"], 2001)
-        self.assertEqual(result["report_id"], 5001)
-        self.assertEqual(result["reason"], VALID_REASON)
+        result = self.record()
+        self.assertEqual(result.user_id, 1001)
+        self.assertEqual(result.moderator_id, 2001)
+        self.assertEqual(result.report_id, 5001)
+        self.assertEqual(result.reason, VALID_REASON)
 
     def test_action_without_report_stores_none(self):
-        result = self.record([], report_id=None)
-        self.assertIsNone(result["report_id"])
+        result = self.record(report_id=None)
+        self.assertIsNone(result.report_id)
 
-    def test_timestamp_is_iso8601_and_timezone_aware(self):
-        result = self.record([])
-        parsed = datetime.fromisoformat(result["created_at"])
-        self.assertEqual(parsed.utcoffset(), timedelta(0))
+    def test_timestamp_is_timezone_aware_utc(self):
+        result = self.record()
+        self.assertIsNotNone(result.created_at.tzinfo)
+        self.assertEqual(result.created_at.utcoffset().total_seconds(), 0)
 
-    def test_append_happens_exactly_once_and_returns_a_copy(self):
-        actions = []
-        result = self.record(actions)
-        self.assertEqual(len(actions), 1)
-        self.assertEqual(actions[0], result)
-        self.assertIsNot(actions[0], result)
+    def test_database_assigns_sequential_ids(self):
+        first = self.record()
+        second = self.record()
+        self.assertEqual((first.id, second.id), (1, 2))
 
 
 class IdGenerationTests(ActionHistoryTestCase):
-    def test_empty_collection_starts_at_one(self):
-        result = self.record([])
-        self.assertEqual(result["id"], 1)
-
-    def test_sequential_ids_continue(self):
-        actions = [self.action(1), self.action(2), self.action(3)]
-        result = self.record(actions)
-        self.assertEqual(result["id"], 4)
-
-    def test_non_sequential_ids_use_max_plus_one(self):
-        actions = [self.action(1), self.action(2), self.action(5)]
-        result = self.record(actions)
-        self.assertEqual(result["id"], 6)
+    def test_ids_continue_after_existing_records(self):
+        self.session.add(moderation_action(action_id=5, report_id=None))
+        self.session.flush()
+        result = self.record()
+        self.assertEqual(result.id, 6)
 
 
 class ValidationFailureTests(ActionHistoryTestCase):
     def test_unknown_user_raises(self):
-        actions = [self.action(1)]
-        self.assert_rejected(ActionUserNotFoundError, actions, user_id=9999)
+        self.assert_rejected(ActionUserNotFoundError, user_id=9999)
 
     def test_unknown_moderator_raises(self):
-        actions = [self.action(1)]
-        self.assert_rejected(ActionModeratorNotFoundError, actions, moderator_id=9999)
+        self.assert_rejected(ActionModeratorNotFoundError, moderator_id=9999)
 
     def test_inactive_moderator_raises(self):
-        actions = [self.action(1)]
-        self.assert_rejected(
-            InvalidModerationActionError, actions, moderator_id=2004
-        )
+        self.assert_rejected(InvalidModerationActionError, moderator_id=2004)
 
     def test_unknown_report_raises(self):
-        actions = [self.action(1)]
-        self.assert_rejected(ActionReportNotFoundError, actions, report_id=9999)
+        self.assert_rejected(ActionReportNotFoundError, report_id=9999)
 
     def test_report_for_another_user_raises(self):
-        actions = [self.action(1)]
         self.assert_rejected(
-            InvalidModerationActionError, actions, user_id=1001, report_id=5002
+            InvalidModerationActionError, user_id=1001, report_id=5002
         )
 
     def test_report_assigned_to_another_moderator_raises(self):
-        actions = [self.action(1)]
         self.assert_rejected(
-            InvalidModerationActionError, actions, user_id=1002, report_id=5002
+            InvalidModerationActionError, user_id=1002, report_id=5002
         )
 
     def test_unsupported_action_raises(self):
-        actions = [self.action(1)]
-        self.assert_rejected(InvalidModerationActionError, actions, action="delete")
+        self.assert_rejected(InvalidModerationActionError, action="delete")
 
     def test_empty_reason_raises(self):
-        actions = [self.action(1)]
-        self.assert_rejected(InvalidModerationActionError, actions, reason="")
+        self.assert_rejected(InvalidModerationActionError, reason="")
 
     def test_whitespace_only_reason_raises(self):
-        actions = [self.action(1)]
-        self.assert_rejected(InvalidModerationActionError, actions, reason="   ")
-
-    def test_non_list_actions_raises(self):
-        with self.assertRaises(InvalidModerationActionError):
-            self.record({"not": "a list"})
+        self.assert_rejected(InvalidModerationActionError, reason="   ")
 
     def test_boolean_user_id_raises(self):
-        actions = [self.action(1)]
-        self.assert_rejected(InvalidModerationActionError, actions, user_id=True)
+        self.assert_rejected(InvalidModerationActionError, user_id=True)
 
     def test_boolean_moderator_id_raises(self):
-        actions = [self.action(1)]
-        self.assert_rejected(InvalidModerationActionError, actions, moderator_id=False)
+        self.assert_rejected(InvalidModerationActionError, moderator_id=False)
 
     def test_non_integer_user_id_raises(self):
-        actions = [self.action(1)]
-        self.assert_rejected(InvalidModerationActionError, actions, user_id="1001")
+        self.assert_rejected(InvalidModerationActionError, user_id="1001")
 
     def test_non_integer_report_id_raises(self):
-        actions = [self.action(1)]
-        self.assert_rejected(InvalidModerationActionError, actions, report_id="5001")
+        self.assert_rejected(InvalidModerationActionError, report_id="5001")
 
     def test_boolean_report_id_raises(self):
-        actions = [self.action(1)]
-        self.assert_rejected(InvalidModerationActionError, actions, report_id=True)
+        self.assert_rejected(InvalidModerationActionError, report_id=True)
 
 
 class HistoryRetrievalTests(ActionHistoryTestCase):
-    def spec_example_actions(self):
-        return [
-            self.action(1, user_id=1001, created_at="2026-01-01T10:00:00+00:00"),
-            self.action(2, user_id=1002, created_at="2026-01-02T10:00:00+00:00"),
-            self.action(3, user_id=1001, created_at="2026-01-03T10:00:00+00:00"),
-        ]
+    def add_spec_example_actions(self):
+        self.session.add_all(
+            [
+                moderation_action(
+                    action_id=1,
+                    user_id=1001,
+                    created_at=datetime(
+                        2026, 1, 1, 10, 0, tzinfo=timezone.utc
+                    ),
+                ),
+                moderation_action(
+                    action_id=2,
+                    user_id=1002,
+                    created_at=datetime(
+                        2026, 1, 2, 10, 0, tzinfo=timezone.utc
+                    ),
+                ),
+                moderation_action(
+                    action_id=3,
+                    user_id=1001,
+                    created_at=datetime(
+                        2026, 1, 3, 10, 0, tzinfo=timezone.utc
+                    ),
+                ),
+            ]
+        )
+        self.session.flush()
 
     def test_returns_all_actions_for_user_and_excludes_others(self):
-        history = get_actions_for_user(self.spec_example_actions(), 1001)
-        self.assertEqual([item["id"] for item in history], [1, 3])
+        self.add_spec_example_actions()
+        history = get_actions_for_user(self.session, 1001)
+        self.assertEqual([item.id for item in history], [1, 3])
 
     def test_user_without_history_gets_empty_list(self):
-        self.assertEqual(get_actions_for_user(self.spec_example_actions(), 9999), [])
+        self.add_spec_example_actions()
+        self.assertEqual(get_actions_for_user(self.session, 9999), [])
 
     def test_results_are_ordered_oldest_first(self):
-        actions = [
-            self.action(3, created_at="2026-01-03T10:00:00+00:00"),
-            self.action(1, created_at="2026-01-01T10:00:00+00:00"),
-        ]
-        history = get_actions_for_user(actions, 1001)
-        self.assertEqual([item["id"] for item in history], [1, 3])
+        self.add_spec_example_actions()
+        history = get_actions_for_user(self.session, 1001)
+        self.assertEqual(
+            [item.created_at for item in history],
+            sorted(item.created_at for item in history),
+        )
 
-    def test_original_collection_is_not_reordered(self):
-        actions = [
-            self.action(3, created_at="2026-01-03T10:00:00+00:00"),
-            self.action(1, created_at="2026-01-01T10:00:00+00:00"),
-        ]
-        get_actions_for_user(actions, 1001)
-        self.assertEqual([item["id"] for item in actions], [3, 1])
-
-    def test_mutating_recorded_result_does_not_modify_stored_record(self):
-        actions = []
-        result = self.record(actions)
-        result["reason"] = "tampered"
-        self.assertEqual(actions[0]["reason"], VALID_REASON)
-
-    def test_mutating_history_record_does_not_modify_stored_record(self):
-        actions = self.spec_example_actions()
-        history = get_actions_for_user(actions, 1001)
-        history[0]["reason"] = "tampered"
-        self.assertEqual(actions[0]["reason"], "Reason for action 1.")
+    def test_equal_timestamps_are_ordered_by_id(self):
+        timestamp = datetime(2026, 1, 1, 10, 0, tzinfo=timezone.utc)
+        self.session.add_all(
+            [
+                moderation_action(action_id=2, created_at=timestamp),
+                moderation_action(action_id=1, created_at=timestamp),
+            ]
+        )
+        self.session.flush()
+        history = get_actions_for_user(self.session, 1001)
+        self.assertEqual([item.id for item in history], [1, 2])
 
 
 class AppendOnlyTests(ActionHistoryTestCase):
     def test_existing_actions_remain_unchanged_after_new_record(self):
-        existing = [self.action(1), self.action(2)]
-        before = copy.deepcopy(existing)
-        self.record(existing)
-        self.assertEqual(len(existing), 3)
-        self.assertEqual(existing[:2], before)
+        self.session.add(moderation_action(action_id=1))
+        self.session.flush()
+        existing = self.session.get(ModerationAction, 1)
+        snapshot = (
+            existing.user_id,
+            existing.moderator_id,
+            existing.report_id,
+            existing.action,
+            existing.reason,
+            existing.created_at,
+        )
+
+        self.record()
+
+        self.session.expire_all()
+        stored = self.session.get(ModerationAction, 1)
+        self.assertEqual(self.action_count(), 2)
+        self.assertEqual(
+            (
+                stored.user_id,
+                stored.moderator_id,
+                stored.report_id,
+                stored.action,
+                stored.reason,
+                stored.created_at,
+            ),
+            snapshot,
+        )
 
     def test_rejected_operation_does_not_touch_existing_records(self):
-        existing = [self.action(1), self.action(2)]
-        self.assert_rejected(
-            InvalidModerationActionError, existing, moderator_id=2004
-        )
+        self.session.add(moderation_action(action_id=1))
+        self.session.flush()
+        self.assert_rejected(InvalidModerationActionError, moderator_id=2004)
+        self.assertEqual(self.action_count(), 1)
 
 
-class SeedFileIntegrityTests(unittest.TestCase):
-    def seed_digests(self):
-        return {
-            name: hashlib.sha256((SEED_DIR / name).read_bytes()).hexdigest()
-            for name in ("users.json", "reports.json", "moderators.json")
-        }
+class TransactionTests(ActionHistoryTestCase):
+    def test_rollback_removes_the_newly_created_action(self):
+        self.record()
+        self.session.rollback()
 
+        fresh = self.open_session()
+        self.assertEqual(table_counts(fresh)["moderation_actions"], 0)
+
+    def test_committed_action_is_visible_to_a_new_session(self):
+        result = self.record()
+        self.session.commit()
+
+        fresh = self.open_session()
+        self.assertIsNotNone(fresh.get(ModerationAction, result.id))
+
+
+class SeedFileIntegrityTests(RepositoryTestCase):
     def test_seed_files_unchanged_after_successful_record(self):
-        before = self.seed_digests()
+        before = seed_digests()
+        import_seed_data(self.session)
         result = record_moderation_action(
-            [], 1001, 2001, "warning", "Real seed data must stay untouched."
+            self.session,
+            1001,
+            2001,
+            "warning",
+            "Real seed data must stay untouched.",
         )
-        self.assertEqual(result["action"], "warning")
-        self.assertEqual(self.seed_digests(), before)
+        self.assertEqual(result.action, "warning")
+        self.assertEqual(seed_digests(), before)
 
     def test_seed_files_unchanged_after_rejected_record(self):
-        # 2004 (mod_omar) is inactive in the seed data.
-        before = self.seed_digests()
+        before = seed_digests()
+        import_seed_data(self.session)
         with self.assertRaises(InvalidModerationActionError):
             record_moderation_action(
-                [], 1001, 2004, "warning", "Rejected action must write nothing."
+                self.session,
+                1001,
+                2004,
+                "warning",
+                "Rejected action must write nothing.",
             )
-        self.assertEqual(self.seed_digests(), before)
-
-
-if __name__ == "__main__":
-    unittest.main()
+        self.assertEqual(seed_digests(), before)

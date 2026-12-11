@@ -1,5 +1,6 @@
 """Shared setup and builders for repository and seed-importer tests."""
 
+import hashlib
 import sys
 import tempfile
 import unittest
@@ -24,6 +25,16 @@ from trust_safety.db.models import (  # noqa: E402
 )
 
 CREATED_AT = datetime(2026, 8, 1, 9, 0, tzinfo=timezone.utc)
+
+SEED_DIR = Path(__file__).resolve().parents[1] / "data" / "seed"
+SEED_FILES = ("users.json", "reports.json", "moderators.json")
+
+
+def seed_digests():
+    return {
+        name: hashlib.sha256((SEED_DIR / name).read_bytes()).hexdigest()
+        for name in SEED_FILES
+    }
 
 
 def user(user_id=1001, username="user_alpha", **overrides):

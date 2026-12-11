@@ -1,24 +1,26 @@
-"""Append-only moderation action history.
+"""Append-only moderation action history, persisted through the database.
 
-Part 4 records audit events: what happened, who did it, why and when. The
-service operates on a caller-supplied in-memory list; there is no persistence
-yet, and the seed JSON files are never written.
+Records audit events: what happened, who did it, why and when. The caller
+supplies the session and owns the transaction; this service never commits or
+closes it. Existing actions are never updated or deleted here.
 
 Boundary: this service records events only. It never changes user accounts,
-report status or report assignment, and it never modifies or removes existing
-actions. One record is appended per successful call, and only after every
-validation passes.
+report status or report assignment. One row is created per successful call,
+and only after every validation passes. The database assigns the primary key.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from trust_safety.data_loader import (
-    Record,
-    load_moderators,
-    load_reports,
-    load_users,
+from sqlalchemy.orm import Session
+
+from trust_safety.db.models import ModerationAction
+from trust_safety.repositories import (
+    moderation_action_repository,
+    moderator_repository,
+    report_repository,
+    user_repository,
 )
 
 SUPPORTED_ACTIONS = {"warning", "suspension", "ban", "reinstatement", "dismissal"}
@@ -45,50 +47,44 @@ class InvalidModerationActionError(ActionHistoryError):
 
 
 def record_moderation_action(
-    actions: list[Record],
+    session: Session,
     user_id: int,
     moderator_id: int,
     action: str,
     reason: str,
     report_id: int | None = None,
-) -> Record:
-    """Validate and append one moderation action; return a copy of it.
+) -> ModerationAction:
+    """Validate and persist one moderation action; return the ORM object.
 
-    The collection is left untouched if any validation fails.
+    Nothing is written if any validation fails. The caller must commit or
+    roll back.
     """
-    _validate_argument_types(
-        actions, user_id, moderator_id, action, reason, report_id
-    )
+    _validate_argument_types(user_id, moderator_id, action, reason, report_id)
 
-    users = load_users()
-    user = next((item for item in users if item.get("id") == user_id), None)
+    user = user_repository.get_user_by_id(session, user_id)
     if user is None:
         raise ActionUserNotFoundError(f"User {user_id} does not exist.")
 
-    moderators = load_moderators()
-    moderator = next(
-        (item for item in moderators if item.get("id") == moderator_id), None
-    )
+    moderator = moderator_repository.get_moderator_by_id(session, moderator_id)
     if moderator is None:
         raise ActionModeratorNotFoundError(
             f"Moderator {moderator_id} does not exist."
         )
-    if not moderator.get("is_active"):
+    if not moderator.is_active:
         raise InvalidModerationActionError(
             f"Moderator {moderator_id} is inactive and cannot record actions."
         )
 
     if report_id is not None:
-        reports = load_reports()
-        report = next((item for item in reports if item.get("id") == report_id), None)
+        report = report_repository.get_report_by_id(session, report_id)
         if report is None:
             raise ActionReportNotFoundError(f"Report {report_id} does not exist.")
-        if report.get("reported_user_id") != user_id:
+        if report.reported_user_id != user_id:
             raise InvalidModerationActionError(
                 f"Report {report_id} concerns user "
-                f"{report.get('reported_user_id')}, not {user_id}."
+                f"{report.reported_user_id}, not {user_id}."
             )
-        if report.get("assigned_moderator_id") != moderator_id:
+        if report.assigned_moderator_id != moderator_id:
             raise InvalidModerationActionError(
                 f"Report {report_id} is not assigned to moderator {moderator_id}."
             )
@@ -104,40 +100,31 @@ def record_moderation_action(
             "A moderation action requires a non-empty reason."
         )
 
-    record = {
-        "id": max((item.get("id", 0) for item in actions), default=0) + 1,
-        "user_id": user_id,
-        "moderator_id": moderator_id,
-        "report_id": report_id,
-        "action": action,
-        "reason": reason,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
-    actions.append(record)
-    return dict(record)
+    record = ModerationAction(
+        user_id=user_id,
+        moderator_id=moderator_id,
+        report_id=report_id,
+        action=action,
+        reason=reason,
+        created_at=datetime.now(timezone.utc),
+    )
+    return moderation_action_repository.create_moderation_action(session, record)
 
 
-def get_actions_for_user(actions: list[Record], user_id: int) -> list[Record]:
-    """Return copies of a user's actions, oldest first.
-
-    The original collection is neither modified nor reordered.
-    """
-    matching = [item for item in actions if item.get("user_id") == user_id]
-    matching.sort(key=lambda item: item["created_at"])
-    return [dict(item) for item in matching]
+def get_actions_for_user(
+    session: Session, user_id: int
+) -> list[ModerationAction]:
+    """Return one user's actions, oldest first, with ID as tie-breaker."""
+    return moderation_action_repository.get_actions_for_user(session, user_id)
 
 
 def _validate_argument_types(
-    actions: list[Record],
     user_id: int,
     moderator_id: int,
     action: str,
     reason: str,
     report_id: int | None,
 ) -> None:
-    if not isinstance(actions, list):
-        raise InvalidModerationActionError("actions must be a list.")
-
     # bool is a subclass of int, so bools must be excluded explicitly.
     if isinstance(user_id, bool) or not isinstance(user_id, int):
         raise InvalidModerationActionError("user_id must be an integer.")

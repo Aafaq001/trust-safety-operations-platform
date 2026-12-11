@@ -1,157 +1,155 @@
-"""Tests for the report assignment business rules."""
+"""Tests for the database-backed report assignment rules."""
 
-import copy
-import hashlib
-import sys
-import unittest
-from pathlib import Path
-from unittest import mock
+from repository_support import (
+    RepositoryTestCase,
+    moderator,
+    report,
+    seed_digests,
+    user,
+)
 
-# The project uses a src layout and is not packaged yet, so make the package
-# importable when tests run from the repository root.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-
-from trust_safety.services import assignment_service  # noqa: E402
-from trust_safety.services.assignment_service import (  # noqa: E402
+from trust_safety.db.models import Report
+from trust_safety.seed_importer import import_seed_data
+from trust_safety.services.assignment_service import (
     AssignmentError,
     ModeratorNotFoundError,
     ReportNotFoundError,
     assign_report,
 )
 
-SEED_DIR = Path(__file__).resolve().parents[1] / "data" / "seed"
 
-
-class AssignmentTestCase(unittest.TestCase):
-    """Shared fixtures: one pending report and one active moderator."""
+class AssignmentTestCase(RepositoryTestCase):
+    """One pending report plus active and inactive moderators."""
 
     def setUp(self):
-        self.report = {
-            "id": 5001,
-            "reporter_id": 1002,
-            "reported_user_id": 1001,
-            "category": "harassment",
-            "description": "Test report.",
-            "severity": "medium",
-            "status": "pending",
-            "created_at": "2026-09-05T12:30:00Z",
-        }
-        self.moderator = {
-            "id": 2001,
-            "username": "mod_sarah",
-            "display_name": "Sarah Khan",
-            "email": "sarah.khan@example.com",
-            "role": "moderator",
-            "is_active": True,
-            "created_at": "2026-08-01T09:00:00Z",
-        }
+        super().setUp()
+        self.session.add_all(
+            [
+                user(1001, "user_alpha"),
+                user(1002, "user_beta"),
+                moderator(2001, "mod_sarah"),
+                moderator(2005, "mod_lena"),
+                moderator(2004, "mod_omar", is_active=False),
+            ]
+        )
+        self.session.flush()
+        self.session.add(
+            report(5001, reporter_id=1002, reported_user_id=1001)
+        )
+        self.session.commit()
 
-    def assign(self, reports, moderators, report_id=5001, moderator_id=2001):
-        with (
-            mock.patch.object(
-                assignment_service, "load_reports", return_value=reports
-            ),
-            mock.patch.object(
-                assignment_service, "load_moderators", return_value=moderators
-            ),
-        ):
-            return assign_report(report_id, moderator_id)
+    def assign(self, report_id=5001, moderator_id=2001):
+        return assign_report(self.session, report_id, moderator_id)
 
-    def assert_rejected(self, exception, reports, moderators, **ids):
-        before = copy.deepcopy(reports)
-        with self.assertRaises(exception):
-            self.assign(reports, moderators, **ids)
-        self.assertEqual(reports, before)
+    def stored_report(self):
+        self.session.expire_all()
+        return self.session.get(Report, 5001)
+
+    def set_stored_status(self, status):
+        self.session.get(Report, 5001).status = status
+        self.session.flush()
 
 
 class SuccessfulAssignmentTests(AssignmentTestCase):
     def test_pending_report_can_be_assigned_to_active_moderator(self):
-        result = self.assign([self.report], [self.moderator])
-        self.assertEqual(result["assigned_moderator_id"], 2001)
-        self.assertEqual(result["status"], "under_review")
+        result = self.assign()
+        self.assertEqual(result.assigned_moderator_id, 2001)
+        self.assertEqual(result.status, "under_review")
 
-    def test_returns_the_updated_report_object(self):
-        result = self.assign([self.report], [self.moderator])
-        self.assertIs(result, self.report)
+    def test_returns_the_updated_orm_report(self):
+        result = self.assign()
+        self.assertIsInstance(result, Report)
+        self.assertIs(result, self.session.get(Report, 5001))
+
+    def test_repeated_assignment_in_same_session_is_rejected(self):
+        self.assign(5001, 2001)
+        with self.assertRaises(AssignmentError):
+            self.assign(5001, 2005)
+        self.assertEqual(self.stored_report().assigned_moderator_id, 2001)
+
+    def test_committed_assignment_is_visible_to_a_new_session(self):
+        self.assign()
+        self.session.commit()
+
+        fresh = self.open_session()
+        stored = fresh.get(Report, 5001)
+        self.assertEqual(stored.assigned_moderator_id, 2001)
+        self.assertEqual(stored.status, "under_review")
+
+    def test_rollback_restores_the_original_report_state(self):
+        self.assign()
+        self.session.rollback()
+
+        fresh = self.open_session()
+        stored = fresh.get(Report, 5001)
+        self.assertIsNone(stored.assigned_moderator_id)
+        self.assertEqual(stored.status, "pending")
 
 
 class InvalidReportTests(AssignmentTestCase):
     def test_unknown_report_id_raises(self):
         with self.assertRaises(ReportNotFoundError):
-            self.assign([self.report], [self.moderator], report_id=9999)
+            self.assign(report_id=9999)
 
     def test_resolved_report_raises(self):
-        self.report["status"] = "resolved"
-        self.assert_rejected(AssignmentError, [self.report], [self.moderator])
+        self.set_stored_status("resolved")
+        with self.assertRaises(AssignmentError):
+            self.assign()
+        self.assertEqual(self.stored_report().status, "resolved")
 
     def test_dismissed_report_raises(self):
-        self.report["status"] = "dismissed"
-        self.assert_rejected(AssignmentError, [self.report], [self.moderator])
+        self.set_stored_status("dismissed")
+        with self.assertRaises(AssignmentError):
+            self.assign()
+        self.assertEqual(self.stored_report().status, "dismissed")
 
     def test_under_review_report_raises(self):
-        self.report["status"] = "under_review"
-        self.assert_rejected(AssignmentError, [self.report], [self.moderator])
+        self.set_stored_status("under_review")
+        with self.assertRaises(AssignmentError):
+            self.assign()
+        self.assertIsNone(self.stored_report().assigned_moderator_id)
 
     def test_already_assigned_report_raises(self):
-        self.report["status"] = "under_review"
-        self.report["assigned_moderator_id"] = 2002
-        self.assert_rejected(AssignmentError, [self.report], [self.moderator])
+        self.set_stored_status("under_review")
+        stored = self.session.get(Report, 5001)
+        stored.assigned_moderator_id = 2005
+        self.session.flush()
+
+        with self.assertRaises(AssignmentError):
+            self.assign()
+        self.assertEqual(self.stored_report().assigned_moderator_id, 2005)
 
     def test_unexpected_status_raises(self):
-        self.report["status"] = "archived"
-        self.assert_rejected(AssignmentError, [self.report], [self.moderator])
+        self.session.get(Report, 5001).status = "archived"
+        self.session.autoflush = False
+        with self.assertRaises(AssignmentError):
+            self.assign()
 
 
 class InvalidModeratorTests(AssignmentTestCase):
     def test_unknown_moderator_id_raises(self):
         with self.assertRaises(ModeratorNotFoundError):
-            self.assign([self.report], [self.moderator], moderator_id=9999)
+            self.assign(moderator_id=9999)
 
     def test_inactive_moderator_raises(self):
-        self.moderator["is_active"] = False
-        self.assert_rejected(AssignmentError, [self.report], [self.moderator])
+        with self.assertRaises(AssignmentError):
+            self.assign(moderator_id=2004)
+        stored = self.stored_report()
+        self.assertIsNone(stored.assigned_moderator_id)
+        self.assertEqual(stored.status, "pending")
 
 
-class WorkflowTests(AssignmentTestCase):
-    def test_repeated_assignment_in_same_dataset_is_rejected(self):
-        second_moderator = dict(self.moderator, id=2005, username="mod_lena")
-        with (
-            mock.patch.object(
-                assignment_service, "load_reports", return_value=[self.report]
-            ),
-            mock.patch.object(
-                assignment_service,
-                "load_moderators",
-                return_value=[self.moderator, second_moderator],
-            ),
-        ):
-            assign_report(5001, 2001)
-            with self.assertRaises(AssignmentError):
-                assign_report(5001, 2005)
-        self.assertEqual(self.report["assigned_moderator_id"], 2001)
-
-
-class SeedFileIntegrityTests(unittest.TestCase):
-    def seed_digests(self):
-        return {
-            name: hashlib.sha256((SEED_DIR / name).read_bytes()).hexdigest()
-            for name in ("users.json", "reports.json", "moderators.json")
-        }
-
+class SeedFileIntegrityTests(RepositoryTestCase):
     def test_seed_files_unchanged_after_successful_assignment(self):
-        before = self.seed_digests()
-        updated = assign_report(5001, 2001)
-        self.assertEqual(updated["assigned_moderator_id"], 2001)
-        self.assertEqual(updated["status"], "under_review")
-        self.assertEqual(self.seed_digests(), before)
+        before = seed_digests()
+        import_seed_data(self.session)
+        updated = assign_report(self.session, 5001, 2001)
+        self.assertEqual(updated.assigned_moderator_id, 2001)
+        self.assertEqual(seed_digests(), before)
 
     def test_seed_files_unchanged_after_rejected_assignment(self):
-        # 2004 (mod_omar) is inactive in the seed data.
-        before = self.seed_digests()
+        before = seed_digests()
+        import_seed_data(self.session)
         with self.assertRaises(AssignmentError):
-            assign_report(5001, 2004)
-        self.assertEqual(self.seed_digests(), before)
-
-
-if __name__ == "__main__":
-    unittest.main()
+            assign_report(self.session, 5001, 2004)  # mod_omar is inactive
+        self.assertEqual(seed_digests(), before)
