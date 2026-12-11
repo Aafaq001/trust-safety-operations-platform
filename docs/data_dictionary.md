@@ -2,7 +2,7 @@
 
 This document defines the entities the platform stores, their fields, constraints and relationships.
 
-**Implementation status:** All four entities have SQLAlchemy ORM models in `src/trust_safety/db/models.py`, and the database enforces their structural constraints (types, enums, uniqueness, foreign keys, numeric ranges, self-report prevention). Seed users, moderators and reports can now be imported into the database through `src/trust_safety/seed_importer.py`, preserving IDs and relationships; there is no moderation-action seed file, so those rows are created through the repository when needed. The business services still read the JSON seed data until a later part.
+**Implementation status:** All four entities have SQLAlchemy ORM models in `src/trust_safety/db/models.py`, and the database enforces their structural constraints (types, enums, uniqueness, foreign keys, numeric ranges, self-report prevention). Seed users, moderators and reports are imported into the database through `src/trust_safety/seed_importer.py`, preserving IDs and relationships; there is no moderation-action seed file, so those rows are created through the action-history service. The assignment, decision and action-history services are database-backed and accept a caller-owned SQLAlchemy session.
 
 ## Relationships at a glance
 
@@ -107,7 +107,7 @@ Employees who review reports and take enforcement actions. Implemented as seed d
 
 ## Entity 4: Moderation actions
 
-The enforcement record: what was decided, by whom, against whom, why and when. This is the core of the audit trail. Implemented in memory as an append-only collection; records are not persisted between program executions.
+The enforcement record: what was decided, by whom, against whom, why and when. This is the core of the audit trail. Rows are persisted in the database and created only through the action-history service, whose interface is append-only.
 
 | Field | Type | Required | Example | Notes |
 |---|---|---|---|---|

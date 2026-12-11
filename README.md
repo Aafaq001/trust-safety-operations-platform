@@ -12,11 +12,12 @@ It is built as a portfolio project around a real operational problem the author 
 
 Implemented so far:
 
-- User, report and moderator data loading from JSON seed data
+- User, report and moderator data loading from JSON seed data (initial import only)
 - Report assignment to active moderators
 - Moderation decisions with mandatory reasons
-- Append-only moderation action history (in memory)
+- Append-only moderation action history persisted in the database
 - SQLAlchemy repository layer and one-time seed data import
+- Database-backed moderation services with caller-owned transactions
 
 Longer-term planned capabilities (not implemented yet):
 
@@ -97,13 +98,15 @@ access:
 
 | Service | Public functions | Purpose |
 |---|---|---|
-| `assignment_service` | `assign_report` | Assign a pending report to an active moderator |
-| `decision_service` | `make_decision` | Record warning, suspension, ban or dismissal on an assigned report |
-| `action_history_service` | `record_moderation_action`, `get_actions_for_user` | Append audit records and read a user's history, oldest first |
+| `assignment_service` | `assign_report(session, report_id, moderator_id)` | Assign a pending report to an active moderator |
+| `decision_service` | `make_decision(session, report_id, moderator_id, decision, reason)` | Set warning, suspension, ban or dismissal on an assigned report |
+| `action_history_service` | `record_moderation_action(...)`, `get_actions_for_user(session, user_id)` | Append audit records and read a user's history, oldest first |
 
-Current limitation: the services operate on in-memory data. Moderation action
-history is not persisted between program executions, and the seed JSON files
-are never written.
+Each function takes a caller-supplied SQLAlchemy `Session`. Services read and
+write through the repositories, call `flush()` so violations surface
+immediately, and never `commit()` or close the session — the caller decides
+whether to commit or roll back. A rejected call writes nothing. The JSON seed
+files are only an import source; they are never modified by services.
 
 ## Database
 
@@ -122,9 +125,16 @@ $env:PYTHONPATH = "src"
 python -c "from trust_safety.db.database import make_engine, create_tables; create_tables(make_engine())"
 ```
 
-**Database-backed business services are not implemented yet.** The assignment,
-decision and action-history services still read the JSON seed data; the ORM
-models only define the schema that later parts will use.
+**Database-backed services are implemented.** The assignment, decision and
+action-history services read and write rows through the repository layer; the
+seed data is imported once and then lives in the database.
+
+Run the service tests:
+
+```powershell
+python -m unittest discover -s tests -p "test_*_service.py" -v
+python -m unittest discover -s tests -p "test_moderation_workflows.py" -v
+```
 
 Run the database tests:
 
@@ -176,8 +186,9 @@ python -m unittest discover -s tests -p "test_seed_importer.py" -v
 python -m unittest discover -s tests -p "test_*_repository.py" -v
 ```
 
-The business services still use the JSON loaders; wiring them to the database
-happens in a later part.
+The services consume the imported data through the repositories; the JSON
+loader remains only as the initial data source and for schema-independent
+inspection.
 
 Run a single test module:
 
@@ -194,19 +205,16 @@ python -m unittest discover -s tests -v
 ## Integration testing
 
 `tests/test_moderation_workflows.py` exercises the complete moderation
-workflow with the real service implementations: assign a pending report to an
-active moderator, record a decision, append the matching moderation action,
-and read the user's moderation history. Failure-path tests prove that a
-rejected assignment, decision or action recording leaves the report, the
-action collection and the seed files untouched.
+workflow against a temporary SQLite database seeded through the real importer —
+nothing is mocked. It assigns a pending report to an active moderator, records
+a decision, appends the matching moderation action and reads the user's
+moderation history. Failure-path tests prove that a rejected assignment,
+decision or action recording leaves the report and the action table untouched.
 
-The services are in-memory and normally load their own data, so the
-integration tests load the seed data once and patch each service module's
-`load_*` references to return the same shared collections. Only the
-data-loading boundary is replaced — never the services themselves. This
-mirrors how a persistent repository will inject shared state in a later
-sprint; database persistence does not exist yet, and the seed JSON files are
-never written (verified with SHA-256 digests).
+Persistence is verified with fresh sessions: a committed assignment, decision
+or action is visible to a new session, while a rollback restores the previous
+state. The seed JSON files are never written by any workflow (verified with
+SHA-256 digests before and after).
 
 ## Screenshots
 
@@ -214,14 +222,13 @@ Screenshots will be added when the frontend is available.
 
 ## Project Status
 
-Currently in Sprint 3, Part 2: repositories and seed import. The repository
+Currently in Sprint 3, Part 3: persistent business services. The repository
 contains the project structure, product documentation, data model, synthetic
-seed data, a tested JSON data-access layer, in-memory services for report
-assignment, moderation decisions and append-only action history, the SQLAlchemy
-engine, session factory and ORM models, a repository layer for all four
-entities, and a one-time importer that loads the seed data into SQLite. The
-business services still read JSON, there is no API, and no Sprint 2 service
-uses the database yet.
+seed data, a tested JSON data-access layer used as the initial import source,
+the SQLAlchemy engine, session factory and ORM models, a repository layer for
+all four entities, a one-time importer that loads the seed data into SQLite,
+and database-backed services for report assignment, moderation decisions and
+append-only action history. There is no API yet.
 
 ## Disclaimer
 
