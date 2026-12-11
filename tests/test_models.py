@@ -3,14 +3,14 @@
 import sys
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # The project uses a src layout and is not packaged yet, so make the package
 # importable when tests run from the repository root.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from sqlalchemy.exc import IntegrityError  # noqa: E402
+from sqlalchemy.exc import IntegrityError, StatementError  # noqa: E402
 
 from trust_safety.db.database import (  # noqa: E402
     create_tables,
@@ -24,7 +24,7 @@ from trust_safety.db.models import (  # noqa: E402
     User,
 )
 
-CREATED_AT = datetime(2026, 8, 1, 9, 0)
+CREATED_AT = datetime(2026, 8, 1, 9, 0, tzinfo=timezone.utc)
 
 
 def user(user_id=1001, username="user_alpha", **overrides):
@@ -164,6 +164,31 @@ class ConstraintRejectionTests(ModelTestCase):
         self.add(moderator(2001, "mod_sarah"))
         self.assert_rejected(moderator(2002, "mod_daniel"))
 
+    def test_duplicate_moderator_usernames_are_rejected(self):
+        self.add(moderator(2001, "mod_sarah"))
+        self.assert_rejected(
+            moderator(2002, "mod_sarah", email="daniel@example.com")
+        )
+
+    def test_blank_usernames_are_rejected(self):
+        with self.subTest(model="User", value="empty"):
+            self.assert_rejected(user(1001, ""))
+        with self.subTest(model="User", value="whitespace"):
+            self.assert_rejected(user(1002, "   "))
+        with self.subTest(model="Moderator", value="empty"):
+            self.assert_rejected(moderator(2001, ""))
+        with self.subTest(model="Moderator", value="whitespace"):
+            self.assert_rejected(
+                moderator(2002, "   ", email="daniel@example.com")
+            )
+
+    def test_blank_report_description_is_rejected(self):
+        self.add_base_records()
+        with self.subTest(value="empty"):
+            self.assert_rejected(report(5001, description=""))
+        with self.subTest(value="whitespace"):
+            self.assert_rejected(report(5002, description="   "))
+
     def test_invalid_enum_values_are_rejected(self):
         self.add_base_records()
         self.add(report(5001))
@@ -199,14 +224,44 @@ class ConstraintRejectionTests(ModelTestCase):
 
     def test_invalid_foreign_key_references_are_rejected(self):
         self.add_base_records()
-        with self.subTest(reference="reporter"):
+        with self.subTest(reference="report reporter"):
             self.assert_rejected(report(5001, reporter_id=9999))
-        with self.subTest(reference="moderation action user"):
+        with self.subTest(reference="report reported user"):
+            self.assert_rejected(report(5002, reported_user_id=9999))
+        with self.subTest(reference="report assigned moderator"):
+            self.assert_rejected(report(5003, assigned_moderator_id=9999))
+        with self.subTest(reference="action user"):
             self.assert_rejected(moderation_action(user_id=9999))
+        with self.subTest(reference="action moderator"):
+            self.assert_rejected(moderation_action(moderator_id=9999))
+        with self.subTest(reference="action report"):
+            self.assert_rejected(moderation_action(report_id=9999))
 
     def test_blank_moderation_reason_is_rejected(self):
         self.add_base_records()
         self.assert_rejected(moderation_action(reason="   "))
+
+
+class TimestampConventionTests(ModelTestCase):
+    def test_aware_timestamps_are_stored_as_utc(self):
+        local_time = datetime(
+            2026, 1, 1, 17, 30, tzinfo=timezone(timedelta(hours=5))
+        )
+        self.add(user(created_at=local_time))
+        self.session.expunge_all()
+        stored = self.session.get(User, 1001)
+        self.assertEqual(
+            stored.created_at,
+            datetime(2026, 1, 1, 12, 30, tzinfo=timezone.utc),
+        )
+        self.assertEqual(stored.created_at.tzinfo, timezone.utc)
+
+    def test_naive_timestamps_are_rejected(self):
+        self.session.add(user(created_at=datetime(2026, 1, 1, 12, 30)))
+        with self.assertRaises(StatementError) as caught:
+            self.session.commit()
+        self.assertIsInstance(caught.exception.orig, ValueError)
+        self.session.rollback()
 
 
 if __name__ == "__main__":

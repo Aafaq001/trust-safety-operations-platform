@@ -7,6 +7,9 @@ moderators receive assignments" remain business rules for the services.
 
 No cascading deletes are configured: deleting a user or report must never
 silently erase moderation history.
+
+Timestamps use ``UTCDateTime``: aware UTC on storage and read; naive values
+are rejected.
 """
 
 from __future__ import annotations
@@ -16,7 +19,6 @@ from datetime import datetime
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
-    DateTime,
     ForeignKey,
     Integer,
     String,
@@ -24,7 +26,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from trust_safety.db.database import Base
+from trust_safety.db.database import Base, UTCDateTime
 
 ACCOUNT_STATUSES = "('active', 'suspended', 'banned')"
 MODERATOR_ROLES = "('moderator', 'senior_moderator', 'administrator')"
@@ -42,6 +44,10 @@ MODERATION_ACTIONS = (
 class User(Base):
     __tablename__ = "users"
     __table_args__ = (
+        CheckConstraint(
+            "length(trim(username)) > 0",
+            name="ck_users_username_non_empty",
+        ),
         CheckConstraint(
             f"account_status IN {ACCOUNT_STATUSES}",
             name="ck_users_account_status",
@@ -63,12 +69,16 @@ class User(Base):
     warnings_count: Mapped[int] = mapped_column(Integer, nullable=False)
     bans_count: Mapped[int] = mapped_column(Integer, nullable=False)
     is_banned: Mapped[bool] = mapped_column(Boolean, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
 
 
 class Moderator(Base):
     __tablename__ = "moderators"
     __table_args__ = (
+        CheckConstraint(
+            "length(trim(username)) > 0",
+            name="ck_moderators_username_non_empty",
+        ),
         CheckConstraint(
             f"role IN {MODERATOR_ROLES}", name="ck_moderators_role"
         ),
@@ -80,12 +90,16 @@ class Moderator(Base):
     email: Mapped[str] = mapped_column(String(200), unique=True, nullable=False)
     role: Mapped[str] = mapped_column(String(30), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
 
 
 class Report(Base):
     __tablename__ = "reports"
     __table_args__ = (
+        CheckConstraint(
+            "length(trim(description)) > 0",
+            name="ck_reports_description_non_empty",
+        ),
         CheckConstraint(
             f"category IN {REPORT_CATEGORIES}", name="ck_reports_category"
         ),
@@ -114,7 +128,7 @@ class Report(Base):
     assigned_moderator_id: Mapped[int | None] = mapped_column(
         ForeignKey("moderators.id"), nullable=True
     )
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
 
 
 class ModerationAction(Base):
@@ -140,4 +154,4 @@ class ModerationAction(Base):
     )
     action: Mapped[str] = mapped_column(String(30), nullable=False)
     reason: Mapped[str] = mapped_column(Text, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)

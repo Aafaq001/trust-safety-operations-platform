@@ -3,15 +3,20 @@
 SQLite is used for local development and tests; the models avoid
 SQLite-specific SQL so a PostgreSQL URL can be supplied later. The default
 database file lives at the repository root and is git-ignored.
+
+Timestamps are stored as timezone-aware UTC through ``UTCDateTime``; naive
+datetimes are rejected so aware and naive values never mix.
 """
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import DateTime, create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.types import TypeDecorator
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[3] / "trust_safety.db"
 DEFAULT_DATABASE_URL = f"sqlite:///{DEFAULT_DB_PATH.as_posix()}"
@@ -19,6 +24,33 @@ DEFAULT_DATABASE_URL = f"sqlite:///{DEFAULT_DB_PATH.as_posix()}"
 
 class Base(DeclarativeBase):
     """Shared declarative base for every ORM model."""
+
+
+class UTCDateTime(TypeDecorator):
+    """Timezone-aware UTC datetime column, portable across databases.
+
+    SQLite has no timezone-aware datetime type, so it persists the value
+    normalized to UTC and the offset is re-attached on read. PostgreSQL stores
+    a true timestamp with time zone. Naive datetimes are rejected because
+    silently guessing their timezone would mix conventions.
+    """
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            raise ValueError("timestamps must be timezone-aware UTC")
+        return value.astimezone(timezone.utc)
+
+    def process_result_value(self, value, dialect):
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
 
 
 def make_engine(database_url: str = DEFAULT_DATABASE_URL) -> Engine:

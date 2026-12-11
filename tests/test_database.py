@@ -3,7 +3,7 @@
 import sys
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 # The project uses a src layout and is not packaged yet, so make the package
@@ -68,7 +68,7 @@ class DatabaseSetupTests(unittest.TestCase):
                     warnings_count=0,
                     bans_count=0,
                     is_banned=False,
-                    created_at=datetime(2026, 8, 1, 9, 0),
+                    created_at=datetime(2026, 8, 1, 9, 0, tzinfo=timezone.utc),
                 )
             )
             session.commit()
