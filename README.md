@@ -109,7 +109,8 @@ an engine factory, a session factory, a shared declarative base and four ORM
 models (`User`, `Moderator`, `Report`, `ModerationAction`) with foreign keys
 and CHECK constraints. Local development uses SQLite at `trust_safety.db` in
 the repository root, which is git-ignored. The models avoid SQLite-only SQL so
-PostgreSQL can be used later.
+PostgreSQL can be used later. Timestamps are timezone-aware UTC through the
+`UTCDateTime` column type; naive datetimes are rejected.
 
 Initialize the local database (creates the four tables):
 

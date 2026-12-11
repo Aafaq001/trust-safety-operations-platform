@@ -37,7 +37,7 @@ An account on the platform that can be reported and moderated. In the seed data,
 **Design note:** account status is an enum rather than a boolean so the platform can distinguish `suspended` from `banned` without changing the schema later. `is_banned` exists only so common checks do not need to string-compare the status.
 
 **Constraints:**
-- `username` is unique and non-empty.
+- `username` is unique and non-empty; both rules are enforced by the database.
 - `warnings_count` and `bans_count` are never negative.
 - `is_banned` must agree with `account_status` (`banned` ⇔ `is_banned = true`).
 
@@ -53,7 +53,7 @@ A complaint submitted by one user against another. A report is the unit of work 
 | reporter_id | Integer | Yes | 1002 | Foreign key → `users.id` |
 | reported_user_id | Integer | Yes | 1001 | Foreign key → `users.id` |
 | category | Enum | Yes | harassment | See allowed values below |
-| description | String | Yes | Repeated abusive messages in chat. | Free text, non-empty |
+| description | String | Yes | Repeated abusive messages in chat. | Free text; non-empty (enforced by the database) |
 | severity | Enum | Yes | medium | One of `low`, `medium`, `high`, `critical` |
 | status | Enum | Yes | pending | One of `pending`, `under_review`, `resolved`, `dismissed` |
 | assigned_moderator_id | Integer | No | 2001 | Foreign key → `moderators.id`; the moderator currently handling the report. `NULL` while unassigned |
@@ -91,7 +91,7 @@ Employees who review reports and take enforcement actions. Implemented as seed d
 | Field | Type | Required | Example | Notes |
 |---|---|---|---|---|
 | id | Integer | Yes | 2001 | Primary key |
-| username | String | Yes | mod_sarah | Unique login handle |
+| username | String | Yes | mod_sarah | Unique, non-empty login handle |
 | display_name | String | Yes | Sarah Khan | Shown in the UI and audit trail |
 | email | String | Yes | sarah@example.com | Work email, unique |
 | role | Enum | Yes | moderator | One of `moderator`, `senior_moderator`, `administrator` |
@@ -122,7 +122,7 @@ The enforcement record: what was decided, by whom, against whom, why and when. T
 **Constraints:**
 - `user_id` and `moderator_id` must reference existing records.
 - `report_id`, when present, must reference an existing report.
-- Actions are append-only: no updates, no deletes. Corrections are new actions (e.g. `reinstatement`).
+- Actions are append-only: the service interface offers no updates or deletes. Corrections are new actions (e.g. `reinstatement`). The database schema does not itself block `UPDATE` or `DELETE`.
 - `reason` is mandatory — an unexplained action is not auditable.
 
 ---
@@ -140,17 +140,31 @@ The enforcement record: what was decided, by whom, against whom, why and when. T
 
 ---
 
+## Timestamp convention
+
+Every `created_at` column uses the ORM `UTCDateTime` type and follows one rule: **timezone-aware UTC**.
+
+- Application code must pass timezone-aware datetimes; naive datetimes are rejected rather than guessed.
+- Values are converted to UTC before storage and returned with `timezone.utc`.
+- SQLite has no timezone-aware type, so it persists the normalized UTC value and the type re-attaches UTC on read. PostgreSQL stores a true `TIMESTAMP WITH TIME ZONE`.
+- Seed JSON uses ISO 8601 with a `Z` suffix (for example `2026-08-01T09:00:00Z`), matching the same UTC convention.
+
+---
+
 ## Database enforcement (Sprint 3)
 
 The ORM models (`src/trust_safety/db/models.py`) enforce these rules in the database itself:
 
 - Unique `users.username`, `moderators.username` and `moderators.email`.
+- `users.username`, `moderators.username` and `reports.description` are nonblank (empty or whitespace-only values are rejected).
 - Allowed values for account status, moderator role, report category, report severity, report status and moderation action.
 - `reporter_id != reported_user_id` (no self-reports).
 - `warnings_count >= 0` and `bans_count >= 0`.
 - `is_banned` agrees with `account_status` (`banned` ⇔ `is_banned = true`).
 - Every foreign key references an existing record; SQLite connections enable `PRAGMA foreign_keys=ON`.
 - Moderation `reason` is not empty or whitespace-only.
+- `created_at` values are timezone-aware UTC (see Timestamp convention).
+- Appending new moderation actions is a service rule, not a database rule: the schema does not prevent `UPDATE` or `DELETE` statements.
 
 These rules remain enforced by application services, because they depend on workflow context rather than a single row:
 
