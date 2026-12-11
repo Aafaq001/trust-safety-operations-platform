@@ -2,7 +2,7 @@
 
 This document defines the entities the platform stores, their fields, constraints and relationships.
 
-**Implementation status:** All four entities now have SQLAlchemy ORM models in `src/trust_safety/db/models.py`, and the database enforces their structural constraints (types, enums, uniqueness, foreign keys, numeric ranges, self-report prevention). Users, Reports and Moderators are still loaded from the JSON seed data in `data/seed/`; moderation actions are still produced by the in-memory, append-only service (`src/trust_safety/services/action_history_service.py`). The business services do not use the database yet; a later part moves them onto it.
+**Implementation status:** All four entities have SQLAlchemy ORM models in `src/trust_safety/db/models.py`, and the database enforces their structural constraints (types, enums, uniqueness, foreign keys, numeric ranges, self-report prevention). Seed users, moderators and reports can now be imported into the database through `src/trust_safety/seed_importer.py`, preserving IDs and relationships; there is no moderation-action seed file, so those rows are created through the repository when needed. The business services still read the JSON seed data until a later part.
 
 ## Relationships at a glance
 

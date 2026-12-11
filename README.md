@@ -16,6 +16,7 @@ Implemented so far:
 - Report assignment to active moderators
 - Moderation decisions with mandatory reasons
 - Append-only moderation action history (in memory)
+- SQLAlchemy repository layer and one-time seed data import
 
 Longer-term planned capabilities (not implemented yet):
 
@@ -52,6 +53,8 @@ trust-safety-operations-platform/
 │   └── trust_safety/
 │       ├── data_loader.py
 │       ├── db/          Database engine, session factory and ORM models
+│       ├── repositories/  Database access for users, moderators, reports, actions
+│       ├── seed_importer.py  One-time JSON seed import into the database
 │       └── services/    Assignment, decision and action-history rules
 ├── tests/               Automated tests
 ├── .gitignore
@@ -130,6 +133,52 @@ python -m unittest discover -s tests -p "test_database.py" -v
 python -m unittest discover -s tests -p "test_models.py" -v
 ```
 
+## Repositories and seed import
+
+`src/trust_safety/repositories/` is the database access layer. Each function
+takes a caller-supplied SQLAlchemy `Session`, uses `select()` queries and
+`flush()` — never `commit()` — so the caller controls the transaction.
+Repositories store and retrieve rows; eligibility and workflow rules stay in
+the services.
+
+| Module | Functions |
+|---|---|
+| `user_repository` | `create_user`, `get_user_by_id`, `get_user_by_username`, `list_users` |
+| `moderator_repository` | `create_moderator`, `get_moderator_by_id`, `get_moderator_by_username`, `list_moderators` |
+| `report_repository` | `create_report`, `get_report_by_id`, `list_reports`, `get_reports_for_user`, `get_reports_by_status` |
+| `moderation_action_repository` | `create_moderation_action`, `get_action_by_id`, `get_actions_for_user`, `list_actions` |
+
+Username lookups are case-sensitive. `list_moderators` includes inactive
+moderators; choosing who may act is a service rule. The action repository has
+no update or delete functions.
+
+### Importing the seed data
+
+`trust_safety.seed_importer.import_seed_data(session, data_dir=...)` imports
+the 13 users, 5 moderators and 16 reports, preserving their seed IDs and
+converting ISO `Z` timestamps into aware UTC datetimes. It is a one-time
+import: if any of the four tables already contains rows it raises
+`SeedImportError` instead of merging or overwriting. Moderation actions have no
+seed file and are not imported.
+
+The importer never commits. The caller owns the transaction and rolls back on
+failure. One reproducible way to try it on a disposable database:
+
+```powershell
+$env:PYTHONPATH = "src"
+python -c "from trust_safety.db.database import make_engine, create_tables, make_session_factory; from trust_safety.seed_importer import import_seed_data; e = make_engine('sqlite:///./scratch_import.db'); create_tables(e); s = make_session_factory(e)(); print(import_seed_data(s)); s.commit(); s.close()"
+```
+
+Run the repository and importer tests:
+
+```powershell
+python -m unittest discover -s tests -p "test_seed_importer.py" -v
+python -m unittest discover -s tests -p "test_*_repository.py" -v
+```
+
+The business services still use the JSON loaders; wiring them to the database
+happens in a later part.
+
 Run a single test module:
 
 ```powershell
@@ -165,13 +214,14 @@ Screenshots will be added when the frontend is available.
 
 ## Project Status
 
-Currently in Sprint 3, Part 1: the database foundation. The repository
+Currently in Sprint 3, Part 2: repositories and seed import. The repository
 contains the project structure, product documentation, data model, synthetic
 seed data, a tested JSON data-access layer, in-memory services for report
-assignment, moderation decisions and append-only action history, and the
-SQLAlchemy engine, session factory and ORM models with database-enforced
-constraints. The business services do not use the database yet, there is no
-API, and action history is still not persisted between program executions.
+assignment, moderation decisions and append-only action history, the SQLAlchemy
+engine, session factory and ORM models, a repository layer for all four
+entities, and a one-time importer that loads the seed data into SQLite. The
+business services still read JSON, there is no API, and no Sprint 2 service
+uses the database yet.
 
 ## Disclaimer
 
