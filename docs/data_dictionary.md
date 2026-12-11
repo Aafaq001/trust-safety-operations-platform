@@ -2,7 +2,7 @@
 
 This document defines the entities the platform stores, their fields, constraints and relationships.
 
-**Implementation status:** All four entities have SQLAlchemy ORM models in `src/trust_safety/db/models.py`, and the database enforces their structural constraints (types, enums, uniqueness, foreign keys, numeric ranges, self-report prevention). Seed users, moderators and reports are imported into the database through `src/trust_safety/seed_importer.py`, preserving IDs and relationships; there is no moderation-action seed file, so those rows are created through the action-history service. The assignment, decision and action-history services are database-backed and accept a caller-owned SQLAlchemy session.
+**Implementation status:** All four entities have SQLAlchemy ORM models in `src/trust_safety/db/models.py`, and the database enforces their structural constraints (types, enums, uniqueness, foreign keys, numeric ranges, self-report prevention). Seed users, moderators and reports are imported into the database through `src/trust_safety/seed_importer.py`, preserving IDs and relationships; there is no moderation-action seed file, so those rows are created through the action-history service. The assignment, decision and action-history services are database-backed and accept a caller-owned SQLAlchemy session; `workflow_service.process_report` composes them in a single transaction that commits all three changes or rolls them all back.
 
 ## Relationships at a glance
 
@@ -107,7 +107,7 @@ Employees who review reports and take enforcement actions. Implemented as seed d
 
 ## Entity 4: Moderation actions
 
-The enforcement record: what was decided, by whom, against whom, why and when. This is the core of the audit trail. Rows are persisted in the database and created only through the action-history service, whose interface is append-only.
+The enforcement record: what was decided, by whom, against whom, why and when. This is the core of the audit trail. Rows are persisted in the database and created only through the action-history service, whose interface is append-only. The transactional workflow service creates the matching action in the same transaction as the decision, so a resolved or dismissed report always has its audit row.
 
 | Field | Type | Required | Example | Notes |
 |---|---|---|---|---|

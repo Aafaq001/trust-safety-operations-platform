@@ -18,6 +18,7 @@ Implemented so far:
 - Append-only moderation action history persisted in the database
 - SQLAlchemy repository layer and one-time seed data import
 - Database-backed moderation services with caller-owned transactions
+- Atomic moderation workflow: assignment, decision and audit action commit or roll back together
 
 Longer-term planned capabilities (not implemented yet):
 
@@ -56,7 +57,7 @@ trust-safety-operations-platform/
 │       ├── db/          Database engine, session factory and ORM models
 │       ├── repositories/  Database access for users, moderators, reports, actions
 │       ├── seed_importer.py  One-time JSON seed import into the database
-│       └── services/    Assignment, decision and action-history rules
+│       └── services/    Assignment, decision, action-history and workflow rules
 ├── tests/               Automated tests
 ├── .gitignore
 ├── README.md
@@ -101,12 +102,53 @@ access:
 | `assignment_service` | `assign_report(session, report_id, moderator_id)` | Assign a pending report to an active moderator |
 | `decision_service` | `make_decision(session, report_id, moderator_id, decision, reason)` | Set warning, suspension, ban or dismissal on an assigned report |
 | `action_history_service` | `record_moderation_action(...)`, `get_actions_for_user(session, user_id)` | Append audit records and read a user's history, oldest first |
+| `workflow_service` | `process_report(session, report_id, moderator_id, decision, reason)` | Run assignment, decision and audit recording in one transaction |
 
 Each function takes a caller-supplied SQLAlchemy `Session`. Services read and
 write through the repositories, call `flush()` so violations surface
 immediately, and never `commit()` or close the session — the caller decides
 whether to commit or roll back. A rejected call writes nothing. The JSON seed
 files are only an import source; they are never modified by services.
+
+### Transactional workflow
+
+`workflow_service.process_report` composes the three lower-level services in a
+single `with session.begin():` block and returns a frozen
+`ModerationWorkflowResult(report, action)`. It writes no business rules of its
+own: assignment, decision and audit validation stay in their services.
+
+| Responsibility | Owner |
+|---|---|
+| Create and close the session | Caller |
+| Start, commit or roll back the workflow transaction | `workflow_service` |
+| Validate assignment | `assignment_service` |
+| Validate decision | `decision_service` |
+| Validate audit action | `action_history_service` |
+
+```python
+session = SessionFactory()
+try:
+    result = process_report(
+        session,
+        report_id=5001,
+        moderator_id=2001,
+        decision="ban",
+        reason="Confirmed coordinated abuse.",
+    )
+finally:
+    session.close()
+```
+
+The workflow commits all three changes together on success. Any exception —
+including an audit-history write failure after the report was already updated
+— rolls back the whole transaction, and the original exception propagates
+unchanged. `process_report` requires a session with no active transaction;
+passing one that already has one raises SQLAlchemy's `InvalidRequestError`
+rather than silently committing or rolling it back.
+
+The workflow does not implement concurrency control: atomicity prevents
+partial writes, but it does not stop two moderators from racing to assign the
+same report.
 
 ## Database
 
@@ -135,6 +177,11 @@ Run the service tests:
 python -m unittest discover -s tests -p "test_*_service.py" -v
 python -m unittest discover -s tests -p "test_moderation_workflows.py" -v
 ```
+
+`tests/test_workflow_service.py` proves the transaction boundary: successful
+ban and dismissal workflows, fresh-session persistence, rejected validation
+calls, active-transaction rejection, and an injected audit-write failure that
+restores the report to `pending` with no assigned moderator and no action row.
 
 Run the database tests:
 
@@ -214,7 +261,8 @@ decision or action recording leaves the report and the action table untouched.
 Persistence is verified with fresh sessions: a committed assignment, decision
 or action is visible to a new session, while a rollback restores the previous
 state. The seed JSON files are never written by any workflow (verified with
-SHA-256 digests before and after).
+SHA-256 digests before and after). The transaction boundary itself is covered
+separately in `tests/test_workflow_service.py`.
 
 ## Screenshots
 
@@ -222,13 +270,14 @@ Screenshots will be added when the frontend is available.
 
 ## Project Status
 
-Currently in Sprint 3, Part 3: persistent business services. The repository
-contains the project structure, product documentation, data model, synthetic
-seed data, a tested JSON data-access layer used as the initial import source,
-the SQLAlchemy engine, session factory and ORM models, a repository layer for
-all four entities, a one-time importer that loads the seed data into SQLite,
-and database-backed services for report assignment, moderation decisions and
-append-only action history. There is no API yet.
+Currently in Sprint 3, Part 4 (complete): transactional moderation workflow.
+The repository contains the project structure, product documentation, data
+model, synthetic seed data, a tested JSON data-access layer used as the
+initial import source, the SQLAlchemy engine, session factory and ORM models,
+a repository layer for all four entities, a one-time importer that loads the
+seed data into SQLite, database-backed services for report assignment,
+moderation decisions and append-only action history, and a workflow service
+that runs all three in one database transaction. There is no API yet.
 
 ## Disclaimer
 
