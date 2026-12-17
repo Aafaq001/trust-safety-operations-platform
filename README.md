@@ -36,7 +36,7 @@ In use:
 - SQLAlchemy 2.x (SQLite for local development)
 - FastAPI
 - Uvicorn
-- `httpx` (API tests)
+- `httpx2` (API tests)
 - `unittest`
 
 Planned (not implemented yet):
@@ -82,7 +82,7 @@ python -m pip install -r requirements.txt
 ```
 
 `requirements.txt` installs SQLAlchemy, FastAPI, Uvicorn with the standard
-extras, and `httpx` for FastAPI's test client.
+extras, and `httpx2` for Starlette's test client.
 
 ## Running the API
 

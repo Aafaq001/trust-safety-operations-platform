@@ -49,12 +49,14 @@ class SessionDependencyTests(unittest.TestCase):
 
     def test_obtains_a_session_from_the_configured_factory(self):
         generator = get_session(request_for(self.factory))
+        self.addCleanup(generator.close)
         self.session = next(generator)
         self.assertEqual(len(self.factory.sessions), 1)
         self.assertIs(self.session, self.factory.sessions[0])
 
     def test_yields_the_created_session(self):
         generator = get_session(request_for(self.factory))
+        self.addCleanup(generator.close)
         yielded = next(generator)
         self.assertIsInstance(yielded, FakeSession)
         self.assertFalse(yielded.closed)
