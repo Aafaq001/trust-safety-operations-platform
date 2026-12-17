@@ -28,6 +28,7 @@ from trust_safety.api.dependencies import (  # noqa: E402
     get_current_moderator,
     get_session,
 )
+from trust_safety.auth.password import hash_password  # noqa: E402
 from trust_safety.auth.token import (  # noqa: E402
     JWT_ALGORITHM,
     JWT_SECRET_ENV,
@@ -35,6 +36,7 @@ from trust_safety.auth.token import (  # noqa: E402
 )
 from trust_safety.db.models import Moderator  # noqa: E402
 from trust_safety.repositories import (  # noqa: E402
+    credential_repository,
     moderation_action_repository,
     moderator_repository,
     report_repository,
@@ -310,6 +312,57 @@ class PublicEndpointTests(SecurityTestCase):
     def test_unknown_route_still_returns_404_without_authentication(self):
         response = self.anonymous_client.get("/api/v1/does-not-exist")
         self.assertEqual(response.status_code, 404)
+
+
+class LoginIssuedTokenTests(SecurityTestCase):
+    DEV_PASSWORD = "correct horse battery staple"
+
+    def setUp(self):
+        super().setUp()
+        credential_repository.create_credential(
+            self.session,
+            ACTIVE_MODERATOR_ID,
+            hash_password(self.DEV_PASSWORD),
+        )
+        self.session.commit()
+
+    def login(self):
+        response = self.anonymous_client.post(
+            LOGIN_PATH,
+            json={"username": "mod_sarah", "password": self.DEV_PASSWORD},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["token_type"], "bearer")
+        return body["access_token"]
+
+    def test_token_from_json_login_authenticates_protected_read_endpoint(
+        self,
+    ):
+        token = self.login()
+        response = self.anonymous_client.get(
+            "/api/v1/users", headers=bearer(token)
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(len(response.json()), 13)
+
+    def test_token_from_json_login_authenticates_moderation_endpoint(self):
+        token = self.login()
+        response = self.anonymous_client.post(
+            MODERATION_URL,
+            json=VALID_MODERATION_BODY,
+            headers=bearer(token),
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["action"]["moderator_id"], 2001)
+
+    def test_bearer_scheme_is_case_insensitive(self):
+        token = self.login()
+        response = self.anonymous_client.get(
+            "/api/v1/users",
+            headers={"Authorization": f"bearer {token}"},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
 
 
 class ModerationAuthenticationTests(SecurityTestCase):

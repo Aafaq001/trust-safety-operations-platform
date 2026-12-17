@@ -210,13 +210,12 @@ class ApiContractTests(ApiTestCase):
         self.assertFalse(request_schema["additionalProperties"])
 
     def test_bearer_security_scheme_is_documented(self):
-        scheme = self.schema()["components"]["securitySchemes"][
-            "OAuth2PasswordBearer"
-        ]
-        self.assertEqual(scheme["type"], "oauth2")
-        self.assertEqual(
-            scheme["flows"]["password"]["tokenUrl"], self.LOGIN_PATH
-        )
+        security_schemes = self.schema()["components"]["securitySchemes"]
+        self.assertEqual(set(security_schemes), {"HTTPBearer"})
+        scheme = security_schemes["HTTPBearer"]
+        self.assertEqual(scheme["type"], "http")
+        self.assertEqual(scheme["scheme"], "bearer")
+        self.assertNotIn("flows", scheme)
 
     def test_protected_operations_require_bearer_token(self):
         paths = self.schema()["paths"]
@@ -228,7 +227,7 @@ class ApiContractTests(ApiTestCase):
                 with self.subTest(method=method.upper(), path=path):
                     self.assertEqual(
                         operation.get("security"),
-                        [{"OAuth2PasswordBearer": []}],
+                        [{"HTTPBearer": []}],
                     )
                     responses = operation["responses"]
                     for status_code in ("401", "403"):

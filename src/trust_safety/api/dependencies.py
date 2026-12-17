@@ -6,8 +6,11 @@ transaction boundaries belong to the services (``workflow_service.process_report
 owns its own).
 
 ``get_current_moderator`` turns the bearer access token into an active
-``Moderator`` row. It depends on ``get_session`` so the endpoint, the
-authentication check and the workflow share one request-scoped session.
+``Moderator`` row. HTTP bearer authentication is documented in OpenAPI with
+``HTTPBearer``; callers obtain the token from the JSON login endpoint and send
+it as ``Authorization: Bearer <token>``. The dependency depends on
+``get_session`` so the endpoint, the authentication check and the workflow
+share one request-scoped session.
 """
 
 from __future__ import annotations
@@ -15,7 +18,7 @@ from __future__ import annotations
 from collections.abc import Generator
 
 from fastapi import Depends, HTTPException, Request, status
-from fastapi.security import OAuth2PasswordBearer
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from trust_safety.auth.token import TokenError, decode_access_token
@@ -36,9 +39,7 @@ AUTHENTICATION_RESPONSES: dict[int, dict[str, str]] = {
     403: {"description": "Authenticated moderator account is inactive"},
 }
 
-oauth2_scheme = OAuth2PasswordBearer(
-    tokenUrl="/api/v1/auth/token", auto_error=False
-)
+http_bearer = HTTPBearer(auto_error=False)
 
 
 def get_session(request: Request) -> Generator[Session, None, None]:
@@ -61,19 +62,19 @@ def _unauthorized(detail: str) -> HTTPException:
 
 def get_current_moderator(
     session: Session = Depends(get_session),
-    token: str | None = Depends(oauth2_scheme),
+    credentials: HTTPAuthorizationCredentials | None = Depends(http_bearer),
 ) -> Moderator:
     """Return the active moderator identified by the bearer token.
 
-    Missing, malformed, invalid or expired tokens, unusable subjects and
-    moderators that no longer exist all return a generic 401. Inactive
-    moderators return 403. Signing-secret misconfiguration is not an
-    authentication failure and propagates as a server error.
+    Missing or non-bearer Authorization headers, invalid or expired tokens,
+    unusable subjects and moderators that no longer exist all return a generic
+    401. Inactive moderators return 403. Signing-secret misconfiguration is
+    not an authentication failure and propagates as a server error.
     """
-    if not token:
+    if credentials is None:
         raise _unauthorized(NOT_AUTHENTICATED_DETAIL)
     try:
-        moderator_id = decode_access_token(token)
+        moderator_id = decode_access_token(credentials.credentials)
     except TokenError as error:
         raise _unauthorized(INVALID_TOKEN_DETAIL) from error
 
