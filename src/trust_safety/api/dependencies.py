@@ -1,17 +1,44 @@
-"""Request-scoped database session dependency.
+"""Request-scoped dependencies: database session and authenticated moderator.
 
-The dependency manages session lifecycle only: one session per request,
+``get_session`` manages session lifecycle only: one session per request,
 closed when the request finishes or raises. It never commits or rolls back;
 transaction boundaries belong to the services (``workflow_service.process_report``
 owns its own).
+
+``get_current_moderator`` turns the bearer access token into an active
+``Moderator`` row. It depends on ``get_session`` so the endpoint, the
+authentication check and the workflow share one request-scoped session.
 """
 
 from __future__ import annotations
 
 from collections.abc import Generator
 
-from fastapi import Request
+from fastapi import Depends, HTTPException, Request, status
+from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
+
+from trust_safety.auth.token import TokenError, decode_access_token
+from trust_safety.db.models import Moderator
+from trust_safety.repositories import moderator_repository
+
+NOT_AUTHENTICATED_DETAIL = "Not authenticated"
+INVALID_TOKEN_DETAIL = "Invalid or expired access token."
+INACTIVE_MODERATOR_DETAIL = "Moderator account is inactive."
+
+AUTHENTICATION_RESPONSES: dict[int, dict[str, str]] = {
+    401: {
+        "description": (
+            "Missing, invalid or expired access token, or the authenticated "
+            "moderator no longer exists"
+        )
+    },
+    403: {"description": "Authenticated moderator account is inactive"},
+}
+
+oauth2_scheme = OAuth2PasswordBearer(
+    tokenUrl="/api/v1/auth/token", auto_error=False
+)
 
 
 def get_session(request: Request) -> Generator[Session, None, None]:
@@ -22,3 +49,40 @@ def get_session(request: Request) -> Generator[Session, None, None]:
         yield session
     finally:
         session.close()
+
+
+def _unauthorized(detail: str) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail=detail,
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+def get_current_moderator(
+    session: Session = Depends(get_session),
+    token: str | None = Depends(oauth2_scheme),
+) -> Moderator:
+    """Return the active moderator identified by the bearer token.
+
+    Missing, malformed, invalid or expired tokens, unusable subjects and
+    moderators that no longer exist all return a generic 401. Inactive
+    moderators return 403. Signing-secret misconfiguration is not an
+    authentication failure and propagates as a server error.
+    """
+    if not token:
+        raise _unauthorized(NOT_AUTHENTICATED_DETAIL)
+    try:
+        moderator_id = decode_access_token(token)
+    except TokenError as error:
+        raise _unauthorized(INVALID_TOKEN_DETAIL) from error
+
+    moderator = moderator_repository.get_moderator_by_id(session, moderator_id)
+    if moderator is None:
+        raise _unauthorized(INVALID_TOKEN_DETAIL)
+    if not moderator.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=INACTIVE_MODERATOR_DETAIL,
+        )
+    return moderator
