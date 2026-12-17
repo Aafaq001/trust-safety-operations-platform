@@ -214,3 +214,34 @@ class ProvisioningCliTests(ProvisioningTestCase):
         )
         self.assertTrue(VERIFIER.verify(DEV_PASSWORD, stored.password_hash))
         self.assertEqual(len(self.stored_credentials(fresh)), 1)
+
+    def test_cli_reports_a_database_integrity_conflict_cleanly(self):
+        from sqlalchemy.exc import IntegrityError
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        conflict = IntegrityError(
+            "INSERT INTO moderator_credentials",
+            {},
+            Exception("UNIQUE constraint failed: moderator_credentials.moderator_id"),
+        )
+        with mock.patch.object(
+            provisioning.getpass,
+            "getpass",
+            side_effect=[DEV_PASSWORD, DEV_PASSWORD],
+        ), mock.patch.object(
+            credential_repository,
+            "create_credential",
+            side_effect=conflict,
+        ), redirect_stdout(stdout), redirect_stderr(stderr):
+            exit_code = provisioning.main(
+                ["2001"], session_factory=self.Session
+            )
+
+        self.assertEqual(exit_code, 1)
+        self.assertIn(
+            "Moderator 2001 already has a credential.",
+            stderr.getvalue(),
+        )
+        self.assertNotIn("Traceback", stderr.getvalue())
+        self.assertNotIn(DEV_PASSWORD, stdout.getvalue() + stderr.getvalue())
+        self.assertEqual(self.stored_credentials(), [])

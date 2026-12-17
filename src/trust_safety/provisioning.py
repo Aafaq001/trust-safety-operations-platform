@@ -16,6 +16,7 @@ import argparse
 import getpass
 import sys
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from trust_safety.auth.password import hash_password
@@ -109,6 +110,13 @@ def main(
     except CredentialProvisioningError as error:
         session.rollback()
         print(f"Error: {error}", file=sys.stderr)
+        return 1
+    except IntegrityError:
+        session.rollback()
+        print(
+            f"Error: Moderator {args.moderator_id} already has a credential.",
+            file=sys.stderr,
+        )
         return 1
     finally:
         session.close()
