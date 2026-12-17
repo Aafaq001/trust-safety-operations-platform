@@ -7,8 +7,6 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from fastapi.testclient import TestClient  # noqa: E402
-
 from api_support import ApiTestCase  # noqa: E402
 
 from trust_safety.db.models import Report  # noqa: E402
@@ -20,7 +18,6 @@ from trust_safety.services import workflow_service  # noqa: E402
 
 BAN_REASON = "Confirmed repeated harassment after prior warnings."
 VALID_BAN = {
-    "moderator_id": 2001,
     "decision": "ban",
     "reason": BAN_REASON,
 }
@@ -143,9 +140,7 @@ class SuccessfulModerationTests(ModerationApiTestCase):
     def test_moderating_an_already_resolved_report_returns_409(self):
         created = self.post_moderation(5001, VALID_BAN).json()
 
-        response = self.post_moderation(
-            5001, payload(moderator_id=2002, decision="warning")
-        )
+        response = self.post_moderation(5001, payload(decision="warning"))
 
         self.assertEqual(response.status_code, 409)
         self.assertIn("already assigned", response.json()["detail"])
@@ -164,12 +159,12 @@ class OtherValidDecisionTests(ModerationApiTestCase):
     ):
         reason = f"Reason for {decision} decision."
         body = {
-            "moderator_id": moderator_id,
             "decision": decision,
             "reason": reason,
         }
+        client = self.client_for(moderator_id)
 
-        response = self.post_moderation(report_id, body)
+        response = self.post_moderation(report_id, body, client=client)
 
         self.assertEqual(response.status_code, 200, response.text)
         result = response.json()
@@ -219,9 +214,6 @@ class RequestValidationTests(ModerationApiTestCase):
         self.assertEqual(self.get_json("/api/v1/reports/5001"), before)
         self.assert_workflow_left_no_trace(5001, 1001)
 
-    def test_missing_moderator_id_is_rejected(self):
-        self.assert_validation_rejected(payload(moderator_id=DELETE_KEY))
-
     def test_missing_decision_is_rejected(self):
         self.assert_validation_rejected(payload(decision=DELETE_KEY))
 
@@ -240,16 +232,15 @@ class RequestValidationTests(ModerationApiTestCase):
     def test_whitespace_only_reason_is_rejected(self):
         self.assert_validation_rejected(payload(reason="   \t\n  "))
 
-    def test_zero_moderator_id_is_rejected(self):
-        self.assert_validation_rejected(payload(moderator_id=0))
-
-    def test_negative_moderator_id_is_rejected(self):
-        self.assert_validation_rejected(payload(moderator_id=-1))
+    def test_moderator_id_in_body_is_rejected(self):
+        for moderator_id in (2001, 2002, 2004):
+            with self.subTest(moderator_id=moderator_id):
+                self.assert_validation_rejected(
+                    payload(moderator_id=moderator_id)
+                )
 
     def test_invalid_field_types_are_rejected(self):
         invalid_bodies = {
-            "moderator_id not a number": payload(moderator_id="not-a-number"),
-            "moderator_id null": payload(moderator_id=None),
             "decision not a string": payload(decision=123),
             "reason not a string": payload(reason=["not", "text"]),
             "reason null": payload(reason=None),
@@ -268,6 +259,7 @@ class RequestValidationTests(ModerationApiTestCase):
         invalid_bodies = {
             "action id": payload(id=99),
             "created_at": payload(created_at="2026-01-01T00:00:00Z"),
+            "moderator id": payload(moderator_id=2002),
             "moderator username": payload(moderator_username="mod_daniel"),
         }
         for label, body in invalid_bodies.items():
@@ -334,24 +326,6 @@ class BusinessRuleFailureTests(ModerationApiTestCase):
         self.assertEqual(self.get_json("/api/v1/reports/5001"), before)
         self.assert_workflow_left_no_trace(5001, 1001)
 
-    def test_unknown_moderator_returns_404(self):
-        self.assert_failure_leaves_no_trace(
-            5001,
-            1001,
-            payload(moderator_id=999999),
-            expected_status=404,
-            detail_fragment="Moderator 999999 does not exist.",
-        )
-
-    def test_inactive_moderator_returns_409(self):
-        self.assert_failure_leaves_no_trace(
-            5001,
-            1001,
-            payload(moderator_id=2004),
-            expected_status=409,
-            detail_fragment="inactive",
-        )
-
     def test_already_assigned_report_returns_409(self):
         session = self.open_session()
         stored = report_repository.get_report_by_id(session, 5001)
@@ -397,8 +371,9 @@ class BusinessRuleFailureTests(ModerationApiTestCase):
 
 class ApiTransactionRollbackTests(ModerationApiTestCase):
     def test_audit_failure_returns_500_and_rolls_back_the_workflow(self):
-        client = TestClient(self.app, raise_server_exceptions=False)
-        self.addCleanup(client.close)
+        client = self.client_for(
+            2001, raise_server_exceptions=False
+        )
 
         with mock.patch.object(
             workflow_service,
@@ -429,8 +404,7 @@ class ApiTransactionRollbackTests(ModerationApiTestCase):
         )
 
     def test_workflow_succeeds_after_a_rolled_back_request(self):
-        failing_client = TestClient(self.app, raise_server_exceptions=False)
-        self.addCleanup(failing_client.close)
+        failing_client = self.client_for(2001, raise_server_exceptions=False)
 
         with mock.patch.object(
             workflow_service,

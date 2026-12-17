@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, field_validator
 
 from trust_safety.api.schemas.moderation_action import ModerationActionResponse
 from trust_safety.api.schemas.report import ReportResponse
@@ -15,7 +15,6 @@ ModerationDecision = Literal["warning", "suspension", "ban", "dismissal"]
 class ModerationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    moderator_id: int = Field(gt=0)
     decision: ModerationDecision
     reason: str
 

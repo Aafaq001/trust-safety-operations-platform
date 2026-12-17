@@ -177,9 +177,9 @@ class ApiContractTests(ApiTestCase):
         )
         self.assertEqual(
             set(operation["responses"]),
-            {"200", "404", "409", "422", "500"},
+            {"200", "401", "403", "404", "409", "422", "500"},
         )
-        for status_code in ("404", "409", "500"):
+        for status_code in ("401", "403", "404", "409", "500"):
             description = operation["responses"][status_code]["description"]
             self.assertIsInstance(description, str)
             self.assertTrue(description.strip(), status_code)
@@ -196,17 +196,52 @@ class ApiContractTests(ApiTestCase):
 
         self.assertEqual(
             set(request_schema["properties"]),
-            {"moderator_id", "decision", "reason"},
+            {"decision", "reason"},
         )
         self.assertEqual(
             set(request_schema["required"]),
-            {"moderator_id", "decision", "reason"},
+            {"decision", "reason"},
         )
+        self.assertNotIn("moderator_id", request_schema["properties"])
         self.assertEqual(
             request_schema["properties"]["decision"]["enum"],
             ["warning", "suspension", "ban", "dismissal"],
         )
         self.assertFalse(request_schema["additionalProperties"])
+
+    def test_bearer_security_scheme_is_documented(self):
+        scheme = self.schema()["components"]["securitySchemes"][
+            "OAuth2PasswordBearer"
+        ]
+        self.assertEqual(scheme["type"], "oauth2")
+        self.assertEqual(
+            scheme["flows"]["password"]["tokenUrl"], self.LOGIN_PATH
+        )
+
+    def test_protected_operations_require_bearer_token(self):
+        paths = self.schema()["paths"]
+        protected = self.EXPECTED_PATHS - {"/health", self.LOGIN_PATH}
+        for path in protected:
+            for method, operation in paths[path].items():
+                if method not in self.HTTP_METHODS:
+                    continue
+                with self.subTest(method=method.upper(), path=path):
+                    self.assertEqual(
+                        operation.get("security"),
+                        [{"OAuth2PasswordBearer": []}],
+                    )
+                    responses = operation["responses"]
+                    for status_code in ("401", "403"):
+                        self.assertIn(status_code, responses)
+                        description = responses[status_code]["description"]
+                        self.assertIsInstance(description, str)
+                        self.assertTrue(description.strip(), status_code)
+
+    def test_health_and_login_stay_public(self):
+        paths = self.schema()["paths"]
+        for path, method in (("/health", "get"), (self.LOGIN_PATH, "post")):
+            with self.subTest(method=method.upper(), path=path):
+                self.assertNotIn("security", paths[path][method])
 
     def test_moderation_response_schema_reuses_report_and_action_schemas(self):
         schemas = self.schema()["components"]["schemas"]
