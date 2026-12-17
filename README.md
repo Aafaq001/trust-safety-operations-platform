@@ -19,6 +19,7 @@ Implemented so far:
 - SQLAlchemy repository layer and one-time seed data import
 - Database-backed moderation services with caller-owned transactions
 - Atomic moderation workflow: assignment, decision and audit action commit or roll back together
+- FastAPI application foundation with a `/health` liveness endpoint
 
 Longer-term planned capabilities (not implemented yet):
 
@@ -33,11 +34,13 @@ In use:
 
 - Python
 - SQLAlchemy 2.x (SQLite for local development)
+- FastAPI
+- Uvicorn
+- `httpx` (API tests)
 - `unittest`
 
 Planned (not implemented yet):
 
-- FastAPI
 - PostgreSQL
 - React
 - TypeScript
@@ -53,8 +56,10 @@ trust-safety-operations-platform/
 ├── docs/                Product brief and data dictionary
 ├── src/
 │   └── trust_safety/
+│       ├── api/         FastAPI app factory, session dependency and routes
 │       ├── data_loader.py
 │       ├── db/          Database engine, session factory and ORM models
+│       ├── main.py      ASGI entry point exposing `app`
 │       ├── repositories/  Database access for users, moderators, reports, actions
 │       ├── seed_importer.py  One-time JSON seed import into the database
 │       └── services/    Assignment, decision, action-history and workflow rules
@@ -68,14 +73,36 @@ The `src` layout keeps importable application code out of the repository root, s
 
 ## Installation
 
-Installation instructions will be added as the application develops.
-
-Development environment so far:
+From the repository root:
 
 ```powershell
 python -m venv .venv
 .venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
 ```
+
+`requirements.txt` installs SQLAlchemy, FastAPI, Uvicorn with the standard
+extras, and `httpx` for FastAPI's test client.
+
+## Running the API
+
+Start the development server from the repository root:
+
+```powershell
+uvicorn trust_safety.main:app --app-dir src --reload
+```
+
+Then open:
+
+- Health check: `http://127.0.0.1:8000/health` → `{"status": "ok"}`
+- Interactive Swagger documentation: `http://127.0.0.1:8000/docs`
+
+The app factory does not create tables or import seed data at startup. The
+database is created explicitly with the init command in the Database section,
+and seed data is loaded with the importer.
+
+Current API status: only the liveness endpoint exists. User, report, moderator
+and moderation endpoints are not implemented yet.
 
 ## Running the data layer
 
@@ -252,6 +279,11 @@ python -m unittest discover -s tests -p "test_action_history_service.py" -v
 python -m unittest discover -s tests -v
 ```
 
+API foundation tests live in `tests/test_api_app.py` (application factory,
+health endpoint, docs endpoint) and `tests/test_api_dependencies.py` (session
+dependency lifecycle). They use temporary SQLite databases or lightweight
+fakes and never touch the local `trust_safety.db`.
+
 ## Integration testing
 
 `tests/test_moderation_workflows.py` exercises the complete moderation
@@ -273,14 +305,16 @@ Screenshots will be added when the frontend is available.
 
 ## Project Status
 
-Currently in Sprint 3, Part 4 (complete): transactional moderation workflow.
-The repository contains the project structure, product documentation, data
-model, synthetic seed data, a tested JSON data-access layer used as the
-initial import source, the SQLAlchemy engine, session factory and ORM models,
-a repository layer for all four entities, a one-time importer that loads the
-seed data into SQLite, database-backed services for report assignment,
-moderation decisions and append-only action history, and a workflow service
-that runs all three in one database transaction. There is no API yet.
+Currently in Sprint 4, Part 1: FastAPI foundation. The repository contains the
+project structure, product documentation, data model, synthetic seed data, a
+tested JSON data-access layer used as the initial import source, the SQLAlchemy
+engine, session factory and ORM models, a repository layer for all four
+entities, a one-time importer that loads the seed data into SQLite,
+database-backed services for report assignment, moderation decisions and
+append-only action history, a workflow service that runs all three in one
+database transaction, and a FastAPI application factory with a request-scoped
+session dependency and a `/health` endpoint. Data and moderation endpoints are
+not implemented yet.
 
 ## Disclaimer
 
