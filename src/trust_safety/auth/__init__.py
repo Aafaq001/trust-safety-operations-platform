@@ -1,1 +1,1 @@
-"""Authentication helpers: password hashing and, in later checkpoints, tokens."""
+"""Authentication helpers: password hashing/verification and JWT tokens."""
