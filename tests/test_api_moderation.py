@@ -3,15 +3,20 @@
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from fastapi.testclient import TestClient  # noqa: E402
+
 from api_support import ApiTestCase  # noqa: E402
 
+from trust_safety.db.models import Report  # noqa: E402
 from trust_safety.repositories import (  # noqa: E402
     moderation_action_repository,
     report_repository,
 )
+from trust_safety.services import workflow_service  # noqa: E402
 
 BAN_REASON = "Confirmed repeated harassment after prior warnings."
 VALID_BAN = {
@@ -285,3 +290,164 @@ class RequestValidationTests(ModerationApiTestCase):
             self.get_json("/api/v1/reports/5001")["status"], "pending"
         )
         self.assert_workflow_left_no_trace(5001, 1001)
+
+
+class BusinessRuleFailureTests(ModerationApiTestCase):
+    def assert_failure_leaves_no_trace(
+        self,
+        report_id,
+        affected_user_id,
+        body,
+        expected_status,
+        detail_fragment,
+    ):
+        before_report = self.get_json(f"/api/v1/reports/{report_id}")
+        before_actions = self.get_json(
+            f"/api/v1/users/{affected_user_id}/moderation-actions"
+        )
+
+        response = self.post_moderation(report_id, body)
+
+        self.assertEqual(response.status_code, expected_status, response.text)
+        detail = response.json()["detail"]
+        self.assertIsInstance(detail, str)
+        self.assertTrue(detail.strip())
+        self.assertIn(detail_fragment, detail)
+        self.assertEqual(
+            self.get_json(f"/api/v1/reports/{report_id}"), before_report
+        )
+        self.assertEqual(
+            self.get_json(
+                f"/api/v1/users/{affected_user_id}/moderation-actions"
+            ),
+            before_actions,
+        )
+        self.assert_workflow_left_no_trace(report_id, affected_user_id)
+
+    def test_unknown_report_returns_404(self):
+        before = self.get_json("/api/v1/reports/5001")
+
+        response = self.post_moderation(999999, VALID_BAN)
+
+        self.assertEqual(response.status_code, 404)
+        self.assertIn("Report 999999 does not exist.", response.json()["detail"])
+        self.assertEqual(self.get_json("/api/v1/reports/5001"), before)
+        self.assert_workflow_left_no_trace(5001, 1001)
+
+    def test_unknown_moderator_returns_404(self):
+        self.assert_failure_leaves_no_trace(
+            5001,
+            1001,
+            payload(moderator_id=999999),
+            expected_status=404,
+            detail_fragment="Moderator 999999 does not exist.",
+        )
+
+    def test_inactive_moderator_returns_409(self):
+        self.assert_failure_leaves_no_trace(
+            5001,
+            1001,
+            payload(moderator_id=2004),
+            expected_status=409,
+            detail_fragment="inactive",
+        )
+
+    def test_already_assigned_report_returns_409(self):
+        session = self.open_session()
+        stored = report_repository.get_report_by_id(session, 5001)
+        stored.assigned_moderator_id = 2001
+        stored.status = "under_review"
+        session.commit()
+
+        self.assert_failure_leaves_no_trace(
+            5001,
+            1001,
+            VALID_BAN,
+            expected_status=409,
+            detail_fragment="already assigned",
+        )
+
+    def test_under_review_report_returns_409(self):
+        self.assert_failure_leaves_no_trace(
+            5003,
+            1003,
+            VALID_BAN,
+            expected_status=409,
+            detail_fragment="under review",
+        )
+
+    def test_resolved_report_returns_409(self):
+        self.assert_failure_leaves_no_trace(
+            5002,
+            1003,
+            VALID_BAN,
+            expected_status=409,
+            detail_fragment="resolved",
+        )
+
+    def test_dismissed_report_returns_409(self):
+        self.assert_failure_leaves_no_trace(
+            5008,
+            1006,
+            VALID_BAN,
+            expected_status=409,
+            detail_fragment="dismissed",
+        )
+
+
+class ApiTransactionRollbackTests(ModerationApiTestCase):
+    def test_audit_failure_returns_500_and_rolls_back_the_workflow(self):
+        client = TestClient(self.app, raise_server_exceptions=False)
+        self.addCleanup(client.close)
+
+        with mock.patch.object(
+            workflow_service,
+            "record_moderation_action",
+            side_effect=RuntimeError("Simulated audit persistence failure"),
+        ):
+            response = self.post_moderation(5001, VALID_BAN, client=client)
+
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.text, "Internal Server Error")
+
+        fresh = self.open_session()
+        stored = fresh.get(Report, 5001)
+        self.assertEqual(stored.status, "pending")
+        self.assertIsNone(stored.assigned_moderator_id)
+        self.assertEqual(
+            moderation_action_repository.list_actions(fresh), []
+        )
+
+        self.assertEqual(
+            self.get_json("/api/v1/reports/5001")["status"], "pending"
+        )
+        self.assertIsNone(
+            self.get_json("/api/v1/reports/5001")["assigned_moderator_id"]
+        )
+        self.assertEqual(
+            self.get_json("/api/v1/users/1001/moderation-actions"), []
+        )
+
+    def test_workflow_succeeds_after_a_rolled_back_request(self):
+        failing_client = TestClient(self.app, raise_server_exceptions=False)
+        self.addCleanup(failing_client.close)
+
+        with mock.patch.object(
+            workflow_service,
+            "record_moderation_action",
+            side_effect=RuntimeError("Simulated audit persistence failure"),
+        ):
+            failed = self.post_moderation(5001, VALID_BAN, client=failing_client)
+        self.assertEqual(failed.status_code, 500)
+
+        response = self.post_moderation(5001, VALID_BAN)
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["report"]["status"], "resolved")
+        self.assertEqual(body["report"]["assigned_moderator_id"], 2001)
+        self.assertEqual(body["action"]["report_id"], 5001)
+        self.assertEqual(
+            self.get_json("/api/v1/users/1001/moderation-actions"),
+            [body["action"]],
+        )
