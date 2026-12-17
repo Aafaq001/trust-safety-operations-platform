@@ -113,6 +113,18 @@ class SeedDataTests(unittest.TestCase):
             "expected both pending and resolved reports",
         )
 
+    def test_seed_moderators_contain_no_password_data(self):
+        moderators = json.loads(
+            (ROOT / "data" / "seed" / "moderators.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        for record in moderators:
+            with self.subTest(moderator=record.get("id")):
+                for field in record:
+                    self.assertNotIn("password", field.lower())
+                    self.assertNotIn("secret", field.lower())
+
 
 if __name__ == "__main__":
     unittest.main()
