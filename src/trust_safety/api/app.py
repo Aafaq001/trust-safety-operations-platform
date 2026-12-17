@@ -11,7 +11,13 @@ from __future__ import annotations
 from fastapi import FastAPI
 from sqlalchemy.orm import sessionmaker
 
-from trust_safety.api.routes.health import router as health_router
+from trust_safety.api.routes import (
+    health,
+    moderation_actions,
+    moderators,
+    reports,
+    users,
+)
 from trust_safety.db.database import make_engine, make_session_factory
 
 APP_TITLE = "Trust & Safety Operations Platform"
@@ -19,6 +25,7 @@ APP_DESCRIPTION = (
     "HTTP API for the Trust & Safety operations platform. Moderation "
     "workflows are backed by the existing database services."
 )
+API_PREFIX = "/api/v1"
 
 
 def create_app(session_factory: sessionmaker | None = None) -> FastAPI:
@@ -32,5 +39,9 @@ def create_app(session_factory: sessionmaker | None = None) -> FastAPI:
         version="0.1.0",
     )
     app.state.session_factory = session_factory
-    app.include_router(health_router)
+    app.include_router(health.router)
+    app.include_router(users.router, prefix=API_PREFIX)
+    app.include_router(moderators.router, prefix=API_PREFIX)
+    app.include_router(reports.router, prefix=API_PREFIX)
+    app.include_router(moderation_actions.router, prefix=API_PREFIX)
     return app
