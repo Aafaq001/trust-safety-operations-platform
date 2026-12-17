@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
+from api_support import ApiTestCase  # noqa: E402
 from trust_safety.api.app import create_app  # noqa: E402
 from trust_safety.db.database import (  # noqa: E402
     make_engine,
@@ -100,3 +101,52 @@ class DocumentationEndpointTests(unittest.TestCase):
         self.assertEqual(docs.status_code, 200)
         self.assertEqual(schema.status_code, 200)
         self.assertIn("/health", schema.json()["paths"])
+
+
+class ReadApiIntegrationTests(ApiTestCase):
+    EXPECTED_PATHS = {
+        "/health",
+        "/api/v1/users",
+        "/api/v1/users/{user_id}",
+        "/api/v1/users/{user_id}/reports",
+        "/api/v1/users/{user_id}/moderation-actions",
+        "/api/v1/moderators",
+        "/api/v1/moderators/{moderator_id}",
+        "/api/v1/reports",
+        "/api/v1/reports/{report_id}",
+    }
+    EXPECTED_TAGS = {"Health", "Users", "Moderators", "Reports",
+                     "Moderation Actions"}
+    HTTP_METHODS = {
+        "get", "put", "post", "delete", "options", "head", "patch", "trace",
+    }
+
+    def schema(self):
+        response = self.client.get("/openapi.json")
+        self.assertEqual(response.status_code, 200)
+        return response.json()
+
+    def test_health_still_works_with_read_api_registered(self):
+        response = self.client.get("/health")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"status": "ok"})
+
+    def test_swagger_contains_all_read_endpoints(self):
+        paths = self.schema()["paths"]
+        self.assertEqual(set(paths.keys()), self.EXPECTED_PATHS)
+
+        tags = {
+            tag
+            for item in paths.values()
+            for operation in item.values()
+            if isinstance(operation, dict)
+            for tag in operation.get("tags", [])
+        }
+        self.assertEqual(tags, self.EXPECTED_TAGS)
+
+    def test_no_write_operations_are_exposed(self):
+        paths = self.schema()["paths"]
+        for path, item in paths.items():
+            for key in item:
+                if key in self.HTTP_METHODS:
+                    self.assertEqual(key, "get", path)
