@@ -1,17 +1,24 @@
 """Integration tests for the read-only users API."""
 
+import os
 import sys
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from api_support import ApiTestCase  # noqa: E402
-from repository_support import RepositoryTestCase  # noqa: E402
+from api_support import (  # noqa: E402
+    TEST_JWT_SECRET,
+    ApiTestCase,
+    bearer_headers,
+)
+from repository_support import RepositoryTestCase, moderator  # noqa: E402
 from trust_safety.api.app import create_app  # noqa: E402
+from trust_safety.auth.token import JWT_SECRET_ENV  # noqa: E402
 
 USER_FIELDS = {
     "id",
@@ -109,7 +116,14 @@ class UsersApiTests(ApiTestCase):
 class EmptyDatabaseUsersTests(RepositoryTestCase):
     def setUp(self):
         super().setUp()
-        self.client = TestClient(create_app(self.Session))
+        patcher = mock.patch.dict(os.environ, {JWT_SECRET_ENV: TEST_JWT_SECRET})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.session.add(moderator(2001, "mod_sarah"))
+        self.session.commit()
+        self.client = TestClient(
+            create_app(self.Session), headers=bearer_headers(2001)
+        )
         self.addCleanup(self.client.close)
 
     def test_list_users_returns_empty_array_when_no_users_exist(self):
