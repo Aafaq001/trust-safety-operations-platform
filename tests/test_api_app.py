@@ -105,8 +105,10 @@ class DocumentationEndpointTests(unittest.TestCase):
 
 class ApiContractTests(ApiTestCase):
     MODERATION_PATH = "/api/v1/reports/{report_id}/moderation"
+    LOGIN_PATH = "/api/v1/auth/token"
     EXPECTED_PATHS = {
         "/health",
+        LOGIN_PATH,
         "/api/v1/users",
         "/api/v1/users/{user_id}",
         "/api/v1/users/{user_id}/reports",
@@ -117,8 +119,8 @@ class ApiContractTests(ApiTestCase):
         "/api/v1/reports/{report_id}",
         MODERATION_PATH,
     }
-    EXPECTED_TAGS = {"Health", "Users", "Moderators", "Reports",
-                     "Moderation Actions", "Moderation"}
+    EXPECTED_TAGS = {"Health", "Authentication", "Users", "Moderators",
+                     "Reports", "Moderation Actions", "Moderation"}
     HTTP_METHODS = {
         "get", "put", "post", "delete", "options", "head", "patch", "trace",
     }
@@ -146,18 +148,20 @@ class ApiContractTests(ApiTestCase):
         }
         self.assertEqual(tags, self.EXPECTED_TAGS)
 
-    def test_only_the_moderation_endpoint_accepts_writes(self):
+    def test_only_login_and_moderation_endpoints_accept_writes(self):
         paths = self.schema()["paths"]
+        write_paths = {self.MODERATION_PATH, self.LOGIN_PATH}
         for path, item in paths.items():
             methods = {key for key in item if key in self.HTTP_METHODS}
-            expected = (
-                {"post"} if path == self.MODERATION_PATH else {"get"}
-            )
+            expected = {"post"} if path in write_paths else {"get"}
             self.assertEqual(methods, expected, path)
 
     def test_existing_read_endpoints_remain_registered(self):
         paths = self.schema()["paths"]
-        read_paths = self.EXPECTED_PATHS - {self.MODERATION_PATH}
+        read_paths = self.EXPECTED_PATHS - {
+            self.MODERATION_PATH,
+            self.LOGIN_PATH,
+        }
         for path in read_paths:
             self.assertIn("get", paths[path], path)
 
@@ -217,3 +221,53 @@ class ApiContractTests(ApiTestCase):
             workflow_schema["properties"]["action"],
             {"$ref": "#/components/schemas/ModerationActionResponse"},
         )
+
+    def test_login_operation_documents_request_and_response(self):
+        operation = self.schema()["paths"][self.LOGIN_PATH]["post"]
+
+        self.assertEqual(operation["tags"], ["Authentication"])
+        request_body = operation["requestBody"]
+        self.assertTrue(request_body["required"])
+        self.assertEqual(
+            request_body["content"]["application/json"]["schema"],
+            {"$ref": "#/components/schemas/LoginRequest"},
+        )
+        self.assertEqual(
+            set(operation["responses"]),
+            {"200", "401", "422", "500"},
+        )
+        for status_code in ("401", "500"):
+            description = operation["responses"][status_code]["description"]
+            self.assertIsInstance(description, str)
+            self.assertTrue(description.strip(), status_code)
+        self.assertEqual(
+            operation["responses"]["200"]["content"]["application/json"][
+                "schema"
+            ],
+            {"$ref": "#/components/schemas/TokenResponse"},
+        )
+
+    def test_login_schemas_contract(self):
+        schemas = self.schema()["components"]["schemas"]
+
+        request_schema = schemas["LoginRequest"]
+        self.assertEqual(
+            set(request_schema["properties"]), {"username", "password"}
+        )
+        self.assertEqual(
+            set(request_schema["required"]), {"username", "password"}
+        )
+        self.assertFalse(request_schema["additionalProperties"])
+
+        response_schema = schemas["TokenResponse"]
+        self.assertEqual(
+            set(response_schema["properties"]), {"access_token", "token_type"}
+        )
+        self.assertEqual(
+            response_schema["properties"]["token_type"]["const"], "bearer"
+        )
+        for name, schema in schemas.items():
+            properties = schema.get("properties", {})
+            self.assertNotIn("password_hash", properties, name)
+            if name != "LoginRequest":
+                self.assertNotIn("password", properties, name)
