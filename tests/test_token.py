@@ -23,6 +23,7 @@ from trust_safety.auth.token import (  # noqa: E402
     TokenError,
     create_access_token,
     decode_access_token,
+    get_jwt_secret,
 )
 
 TEST_SECRET = "test-secret-" + secrets.token_urlsafe(48)
@@ -258,6 +259,33 @@ class TokenConfigurationTests(TokenTestCase):
         ):
             token = create_access_token(2001)
             self.assertEqual(decode_access_token(token), 2001)
+
+    def test_example_placeholder_secret_is_rejected(self):
+        env_example = Path(__file__).resolve().parents[1] / ".env.example"
+        assignments = [
+            line.split("=", 1)[1].strip()
+            for line in env_example.read_text(encoding="utf-8").splitlines()
+            if line.strip().startswith(f"{JWT_SECRET_ENV}=")
+        ]
+        self.assertEqual(
+            len(assignments), 1, ".env.example must define the secret once"
+        )
+        placeholder = assignments[0]
+        self.assertLess(len(placeholder), MIN_SECRET_LENGTH)
+
+        token = create_access_token(2001)
+        with mock.patch.dict(os.environ, {JWT_SECRET_ENV: placeholder}):
+            with self.assertRaises(TokenConfigurationError):
+                get_jwt_secret()
+            with self.assertRaises(TokenConfigurationError):
+                create_access_token(2001)
+            with self.assertRaises(TokenConfigurationError):
+                decode_access_token(token)
+
+    def test_change_me_placeholder_is_rejected(self):
+        with mock.patch.dict(os.environ, {JWT_SECRET_ENV: "CHANGE_ME"}):
+            with self.assertRaises(TokenConfigurationError):
+                get_jwt_secret()
 
 
 if __name__ == "__main__":
