@@ -19,6 +19,7 @@ from trust_safety.db.database import (  # noqa: E402
 )
 from trust_safety.db.models import (  # noqa: E402
     Moderator,
+    ModeratorCredential,
     ModerationAction,
     Report,
     User,
@@ -86,6 +87,16 @@ def moderation_action(
     }
     values.update(overrides)
     return ModerationAction(**values)
+
+
+def moderator_credential(moderator_id=2001, **overrides):
+    values = {
+        "moderator_id": moderator_id,
+        "password_hash": "$argon2id$v=19$m=65536,t=3,p=4$c2FsdA$aGFzaA",
+        "created_at": CREATED_AT,
+    }
+    values.update(overrides)
+    return ModeratorCredential(**values)
 
 
 class ModelTestCase(unittest.TestCase):
@@ -240,6 +251,39 @@ class ConstraintRejectionTests(ModelTestCase):
     def test_blank_moderation_reason_is_rejected(self):
         self.add_base_records()
         self.assert_rejected(moderation_action(reason="   "))
+
+
+class ModeratorCredentialModelTests(ModelTestCase):
+    def setUp(self):
+        super().setUp()
+        self.add(moderator(2001, "mod_sarah"))
+
+    def test_valid_credential_references_existing_moderator(self):
+        added = self.add(moderator_credential())
+        stored = self.session.get(ModeratorCredential, added.id)
+        self.assertEqual(stored.moderator_id, 2001)
+        self.assertTrue(stored.password_hash)
+        self.assertEqual(stored.created_at, CREATED_AT)
+        self.assertEqual(stored.created_at.tzinfo, timezone.utc)
+
+    def test_one_credential_per_moderator(self):
+        self.add(moderator_credential())
+        self.assert_rejected(moderator_credential())
+
+    def test_different_moderators_can_each_have_a_credential(self):
+        self.add(moderator(2002, "mod_daniel", email="daniel@example.com"))
+        first = self.add(moderator_credential(2001))
+        second = self.add(moderator_credential(2002))
+        self.assertNotEqual(first.id, second.id)
+
+    def test_credential_for_nonexistent_moderator_is_rejected(self):
+        self.assert_rejected(moderator_credential(9999))
+
+    def test_blank_password_hash_is_rejected(self):
+        with self.subTest(value="empty"):
+            self.assert_rejected(moderator_credential(password_hash=""))
+        with self.subTest(value="whitespace"):
+            self.assert_rejected(moderator_credential(password_hash="   "))
 
 
 class TimestampConventionTests(ModelTestCase):

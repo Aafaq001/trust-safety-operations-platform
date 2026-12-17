@@ -93,6 +93,25 @@ class Moderator(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
 
 
+class ModeratorCredential(Base):
+    """One Argon2 password hash per moderator; plaintext is never stored."""
+
+    __tablename__ = "moderator_credentials"
+    __table_args__ = (
+        CheckConstraint(
+            "length(trim(password_hash)) > 0",
+            name="ck_moderator_credentials_password_hash_non_empty",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    moderator_id: Mapped[int] = mapped_column(
+        ForeignKey("moderators.id"), unique=True, nullable=False
+    )
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+
+
 class Report(Base):
     __tablename__ = "reports"
     __table_args__ = (

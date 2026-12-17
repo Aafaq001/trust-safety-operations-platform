@@ -45,10 +45,16 @@ class DatabaseSetupTests(unittest.TestCase):
     def test_tables_can_be_created(self):
         self.assertGreater(len(inspect(self.engine).get_table_names()), 0)
 
-    def test_four_expected_tables_exist(self):
+    def test_expected_tables_exist(self):
         self.assertEqual(
             set(inspect(self.engine).get_table_names()),
-            {"users", "moderators", "reports", "moderation_actions"},
+            {
+                "users",
+                "moderators",
+                "moderator_credentials",
+                "reports",
+                "moderation_actions",
+            },
         )
 
     def test_sqlite_foreign_keys_are_enabled(self):
