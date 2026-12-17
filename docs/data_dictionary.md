@@ -2,7 +2,7 @@
 
 This document defines the entities the platform stores, their fields, constraints and relationships.
 
-**Implementation status:** All four entities have SQLAlchemy ORM models in `src/trust_safety/db/models.py`, and the database enforces their structural constraints (types, enums, uniqueness, foreign keys, numeric ranges, self-report prevention). Seed users, moderators and reports are imported into the database through `src/trust_safety/seed_importer.py`, preserving IDs and relationships; there is no moderation-action seed file, so those rows are created through the action-history service. The assignment, decision and action-history services are database-backed and accept a caller-owned SQLAlchemy session; `workflow_service.process_report` composes them in a single transaction that commits all three changes or rolls them all back.
+**Implementation status:** All four core entities and the moderator-credential table have SQLAlchemy ORM models in `src/trust_safety/db/models.py`, and the database enforces their structural constraints (types, enums, uniqueness, foreign keys, numeric ranges, self-report prevention). Seed users, moderators and reports are imported into the database through `src/trust_safety/seed_importer.py`, preserving IDs and relationships; there is no moderation-action seed file, so those rows are created through the action-history service. The assignment, decision and action-history services are database-backed and accept a caller-owned SQLAlchemy session; `workflow_service.process_report` composes them in a single transaction that commits all three changes or rolls them all back. Moderator credentials are never seeded: one Argon2 password hash per moderator is stored in `moderator_credentials` through the provisioning CLI (development setup; login is not implemented yet).
 
 ## Relationships at a glance
 
@@ -13,9 +13,10 @@ Users 1 ──────< Moderation actions
 Moderators 1 ─< Moderation actions
 Reports 1 ────< Moderation actions (optional link)
 Moderators 1 ─< Reports (assigned_moderator_id, optional)
+Moderators 1 ── 1 Moderator credential (optional until provisioned)
 ```
 
-A report always has exactly one reporter and one reported user; those two must be different people. A moderation action always has one affected user and one moderator who performed it, and may reference the report that justified it.
+A report always has exactly one reporter and one reported user; those two must be different people. A moderation action always has one affected user and one moderator who performed it, and may reference the report that justified it. A moderator has at most one credential row, created only by the provisioning CLI.
 
 ---
 
@@ -127,6 +128,26 @@ The enforcement record: what was decided, by whom, against whom, why and when. T
 
 ---
 
+## Entity 5: Moderator credentials
+
+Authentication material for moderators: exactly one salted Argon2id password hash per moderator. The credential is stored in a separate table so the seed data never carries a password or hash, and one moderator can never hold two competing credentials.
+
+| Field | Type | Required | Example | Notes |
+|---|---|---|---|---|
+| id | Integer | Yes | 1 | Primary key, assigned by the system |
+| moderator_id | Integer | Yes | 2001 | Foreign key → `moderators.id`; unique, so one credential per moderator |
+| password_hash | String | Yes | `$argon2id$v=19$m=65536,...` | Argon2id hash produced by `pwdlib`; non-empty, enforced by the database; plaintext passwords are never stored |
+| created_at | Datetime | Yes | 2026-09-10T10:00:00Z | ISO 8601, UTC |
+
+**Constraints:**
+- `moderator_id` references an existing moderator and is unique — a second credential for the same moderator is rejected by the database.
+- `password_hash` must contain non-whitespace text.
+- Rows are created only through the credential repository via the provisioning CLI, which itself rejects an unknown, inactive or already-provisioned moderator and stores only hashes.
+- The credential repository only stores and retrieves hashes; it never hashes or verifies passwords. Hashing lives in `trust_safety.auth.password`.
+- There is no seed file for credentials; `data/seed/moderators.json` never contains a `password` field.
+
+---
+
 ## Enumerated values summary
 
 | Enum | Values |
@@ -151,12 +172,13 @@ Every `created_at` column uses the ORM `UTCDateTime` type and follows one rule: 
 
 ---
 
-## Database enforcement (Sprint 3)
+## Database enforcement
 
-The ORM models (`src/trust_safety/db/models.py`) enforce these rules in the database itself:
+The ORM models (`src/trust_safety/db/models.py`) enforce these rules in the database itself (added in Sprint 3, extended with the credential table in Sprint 4 Part 4):
 
 - Unique `users.username`, `moderators.username` and `moderators.email`.
-- `users.username`, `moderators.username` and `reports.description` are nonblank (empty or whitespace-only values are rejected).
+- Unique `moderator_credentials.moderator_id`, referencing an existing moderator (one credential per moderator).
+- `users.username`, `moderators.username`, `reports.description` and `moderator_credentials.password_hash` are nonblank (empty or whitespace-only values are rejected).
 - Allowed values for account status, moderator role, report category, report severity, report status and moderation action.
 - `reporter_id != reported_user_id` (no self-reports).
 - `warnings_count >= 0` and `bans_count >= 0`.

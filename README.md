@@ -22,6 +22,7 @@ Implemented so far:
 - FastAPI application foundation with a `/health` liveness endpoint
 - Read-only REST API (v1) for users, moderators, reports and moderation history
 - Moderation workflow write endpoint (`POST /api/v1/reports/{report_id}/moderation`) that reuses the transactional workflow service
+- Moderator credential storage: one Argon2 password hash per moderator in a separate table, provisioned through a CLI setup command (no plaintext passwords stored or seeded)
 
 Longer-term planned capabilities (not implemented yet):
 
@@ -39,9 +40,13 @@ In use:
 - FastAPI
 - Uvicorn
 - `httpx2` (API tests)
+- `pwdlib` with Argon2id (password hashing)
+- PyJWT (installed for the upcoming login checkpoint; not used yet)
 - `unittest`
 
 Planned (not implemented yet):
+
+- JWT login and endpoint authentication/authorization (Sprint 4 Part 4, next checkpoints)
 
 - PostgreSQL
 - React
@@ -59,10 +64,12 @@ trust-safety-operations-platform/
 ├── src/
 │   └── trust_safety/
 │       ├── api/         FastAPI app factory, session dependency and routes
+│       ├── auth/        Password hashing (Argon2) through pwdlib
 │       ├── data_loader.py
 │       ├── db/          Database engine, session factory and ORM models
 │       ├── main.py      ASGI entry point exposing `app`
-│       ├── repositories/  Database access for users, moderators, reports, actions
+│       ├── provisioning.py  CLI that sets a moderator's password hash
+│       ├── repositories/  Database access for users, moderators, credentials, reports, actions
 │       ├── seed_importer.py  One-time JSON seed import into the database
 │       └── services/    Assignment, decision, action-history and workflow rules
 ├── tests/               Automated tests
@@ -84,7 +91,8 @@ python -m pip install -r requirements.txt
 ```
 
 `requirements.txt` installs SQLAlchemy, FastAPI, Uvicorn with the standard
-extras, and `httpx2` for Starlette's test client.
+extras, `httpx2` for Starlette's test client, `pwdlib[argon2]` for Argon2id
+password hashing, and PyJWT for the upcoming authentication checkpoint.
 
 ## Running the API
 
@@ -368,14 +376,15 @@ same report.
 ## Database
 
 `src/trust_safety/db/` contains the SQLAlchemy 2.x foundation: a database URL,
-an engine factory, a session factory, a shared declarative base and four ORM
-models (`User`, `Moderator`, `Report`, `ModerationAction`) with foreign keys
-and CHECK constraints. Local development uses SQLite at `trust_safety.db` in
-the repository root, which is git-ignored. The models avoid SQLite-only SQL so
-PostgreSQL can be used later. Timestamps are timezone-aware UTC through the
-`UTCDateTime` column type; naive datetimes are rejected.
+an engine factory, a session factory, a shared declarative base and five ORM
+models (`User`, `Moderator`, `ModeratorCredential`, `Report`,
+`ModerationAction`) with foreign keys and CHECK constraints. Local development
+uses SQLite at `trust_safety.db` in the repository root, which is git-ignored.
+The models avoid SQLite-only SQL so PostgreSQL can be used later. Timestamps
+are timezone-aware UTC through the `UTCDateTime` column type; naive datetimes
+are rejected.
 
-Initialize the local database (creates the four tables):
+Initialize the local database (creates the five tables):
 
 ```powershell
 $env:PYTHONPATH = "src"
@@ -419,6 +428,7 @@ the services.
 | `moderator_repository` | `create_moderator`, `get_moderator_by_id`, `get_moderator_by_username`, `list_moderators` |
 | `report_repository` | `create_report`, `get_report_by_id`, `list_reports`, `get_reports_for_user`, `get_reports_by_status` |
 | `moderation_action_repository` | `create_moderation_action`, `get_action_by_id`, `get_actions_for_user`, `list_actions` |
+| `credential_repository` | `create_credential`, `get_credential_by_moderator_id` |
 
 Username lookups are case-sensitive. `list_moderators` includes inactive
 moderators; choosing who may act is a service rule. The action repository has
@@ -429,9 +439,10 @@ no update or delete functions.
 `trust_safety.seed_importer.import_seed_data(session, data_dir=...)` imports
 the 13 users, 5 moderators and 16 reports, preserving their seed IDs and
 converting ISO `Z` timestamps into aware UTC datetimes. It is a one-time
-import: if any of the four tables already contains rows it raises
+import: if any of the four checked tables already contains rows it raises
 `SeedImportError` instead of merging or overwriting. Moderation actions have no
-seed file and are not imported.
+seed file and are not imported, and the seed JSON never contains passwords or
+password hashes.
 
 The importer never commits. The caller owns the transaction and rolls back on
 failure. One reproducible way to try it on a disposable database:
@@ -458,6 +469,39 @@ Run a single test module:
 python -m unittest discover -s tests -p "test_action_history_service.py" -v
 ```
 
+## Moderator credential provisioning (development setup)
+
+Moderator passwords are stored only as salted Argon2id hashes in the
+`moderator_credentials` table — one credential per moderator, linked by foreign
+key. The seed JSON files contain no passwords or hashes; credentials are
+provisioned explicitly with a development-only CLI command, after the
+moderator exists in the database:
+
+```powershell
+$env:PYTHONPATH = "src"
+python -m trust_safety.provisioning 2001
+```
+
+The command validates the moderator first (it must exist, be active and not
+already have a credential), then prompts for `Password:` and
+`Confirm password:` without echoing what you type. It rejects blank passwords
+and mismatched confirmation, stores only the Argon2 hash, and commits only
+after a successful insert. An unknown, inactive or already-provisioned
+moderator exits with an error and creates nothing.
+
+This is a development setup procedure for an existing moderator — not an
+account-registration feature, and no password is ever written to seed data,
+logs or the repository. Login and token-based authentication are not
+implemented yet; they arrive in the next checkpoints of Sprint 4 Part 4.
+
+Run the credential tests:
+
+```powershell
+python -m unittest discover -s tests -p "test_credential_repository.py" -v
+python -m unittest discover -s tests -p "test_password.py" -v
+python -m unittest discover -s tests -p "test_provisioning.py" -v
+```
+
 ## Running the tests
 
 ```powershell
@@ -470,7 +514,10 @@ read-endpoint integration suites `tests/test_api_users.py`,
 `tests/test_api_moderators.py`, `tests/test_api_reports.py` and
 `tests/test_api_moderation_actions.py`, and `tests/test_api_moderation.py`
 (moderation workflow write endpoint: success, other decisions, validation,
-business-rule failures and transaction rollback through HTTP). The integration
+business-rule failures and transaction rollback through HTTP). The credential
+storage suite lives in `tests/test_credential_repository.py`,
+`tests/test_password.py` and `tests/test_provisioning.py` (plus
+`ModeratorCredentialModelTests` in `tests/test_models.py`). The integration
 suites run against a temporary SQLite database seeded through the real importer
 and never touch the local `trust_safety.db`.
 
@@ -495,19 +542,22 @@ Screenshots will be added when the frontend is available.
 
 ## Project Status
 
-Currently in Sprint 4, Part 3: moderation write API. The repository contains
-the project structure, product documentation, data model, synthetic seed data,
-a tested JSON data-access layer used as the initial import source, the
-SQLAlchemy engine, session factory and ORM models, a repository layer for all
-four entities, a one-time importer that loads the seed data into SQLite,
+Currently in Sprint 4, Part 4 (in progress), Checkpoint 1: moderator credential
+storage. The repository contains the project structure, product documentation,
+data model, synthetic seed data, a tested JSON data-access layer used as the
+initial import source, the SQLAlchemy engine, session factory and ORM models,
+a repository layer for all persisted entities (including moderator
+credentials), a one-time importer that loads the seed data into SQLite,
 database-backed services for report assignment, moderation decisions and
 append-only action history, a workflow service that runs all three in one
-database transaction, and a FastAPI application with a health endpoint,
-read-only v1 endpoints for users, moderators, reports and moderation history,
-and a moderation workflow endpoint (`POST /api/v1/reports/{report_id}/moderation`)
-that exposes the transactional workflow over HTTP. Authentication,
-authorization, separate assign/decide endpoints and concurrency control are not
-implemented yet.
+database transaction, Argon2 password-hash storage provisioned through a CLI
+setup command, and a FastAPI application with a health endpoint, read-only v1
+endpoints for users, moderators, reports and moderation history, and a
+moderation workflow endpoint
+(`POST /api/v1/reports/{report_id}/moderation`) that exposes the transactional
+workflow over HTTP. Login, token-based authentication and endpoint
+authorization (Checkpoints 2–4), separate assign/decide endpoints and
+concurrency control are not implemented yet.
 
 ## Disclaimer
 
