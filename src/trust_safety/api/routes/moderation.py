@@ -56,6 +56,11 @@ def _status_for_business_error(error: Exception) -> int:
 @router.post(
     "/{report_id}/moderation",
     response_model=ModerationWorkflowResponse,
+    responses={
+        404: {"description": "Report, moderator, or related record not found"},
+        409: {"description": "Moderation workflow conflicts with current state"},
+        500: {"description": "Unexpected server error"},
+    },
 )
 def moderate_report(
     report_id: int,

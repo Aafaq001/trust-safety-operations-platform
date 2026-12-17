@@ -254,6 +254,9 @@ HTTP 409
 Unexpected exceptions are not translated: they propagate and FastAPI returns a
 plain `500 Internal Server Error`, never a `404` or `400`.
 
+The operation's OpenAPI contract declares the `200`, `404`, `409`, `422` and
+`500` responses, so the same status codes are visible in `/docs`.
+
 Transactional behavior: the workflow service runs assignment, decision and
 audit recording in one `with session.begin():` block. On success all three
 changes commit together. On failure — including an audit write failure after

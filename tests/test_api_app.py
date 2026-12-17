@@ -171,7 +171,14 @@ class ApiContractTests(ApiTestCase):
             request_body["content"]["application/json"]["schema"],
             {"$ref": "#/components/schemas/ModerationRequest"},
         )
-        self.assertEqual(set(operation["responses"]), {"200", "422"})
+        self.assertEqual(
+            set(operation["responses"]),
+            {"200", "404", "409", "422", "500"},
+        )
+        for status_code in ("404", "409", "500"):
+            description = operation["responses"][status_code]["description"]
+            self.assertIsInstance(description, str)
+            self.assertTrue(description.strip(), status_code)
         self.assertEqual(
             operation["responses"]["200"]["content"]["application/json"][
                 "schema"
