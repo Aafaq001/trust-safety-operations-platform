@@ -13,6 +13,7 @@ from sqlalchemy.orm import sessionmaker
 
 from trust_safety.api.routes import (
     health,
+    moderation,
     moderation_actions,
     moderators,
     reports,
@@ -44,4 +45,5 @@ def create_app(session_factory: sessionmaker | None = None) -> FastAPI:
     app.include_router(moderators.router, prefix=API_PREFIX)
     app.include_router(reports.router, prefix=API_PREFIX)
     app.include_router(moderation_actions.router, prefix=API_PREFIX)
+    app.include_router(moderation.router, prefix=API_PREFIX)
     return app

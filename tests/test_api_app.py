@@ -103,7 +103,8 @@ class DocumentationEndpointTests(unittest.TestCase):
         self.assertIn("/health", schema.json()["paths"])
 
 
-class ReadApiIntegrationTests(ApiTestCase):
+class ApiContractTests(ApiTestCase):
+    MODERATION_PATH = "/api/v1/reports/{report_id}/moderation"
     EXPECTED_PATHS = {
         "/health",
         "/api/v1/users",
@@ -114,9 +115,10 @@ class ReadApiIntegrationTests(ApiTestCase):
         "/api/v1/moderators/{moderator_id}",
         "/api/v1/reports",
         "/api/v1/reports/{report_id}",
+        MODERATION_PATH,
     }
     EXPECTED_TAGS = {"Health", "Users", "Moderators", "Reports",
-                     "Moderation Actions"}
+                     "Moderation Actions", "Moderation"}
     HTTP_METHODS = {
         "get", "put", "post", "delete", "options", "head", "patch", "trace",
     }
@@ -126,12 +128,12 @@ class ReadApiIntegrationTests(ApiTestCase):
         self.assertEqual(response.status_code, 200)
         return response.json()
 
-    def test_health_still_works_with_read_api_registered(self):
+    def test_health_still_works_with_api_registered(self):
         response = self.client.get("/health")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"status": "ok"})
 
-    def test_swagger_contains_all_read_endpoints(self):
+    def test_swagger_contains_all_endpoints(self):
         paths = self.schema()["paths"]
         self.assertEqual(set(paths.keys()), self.EXPECTED_PATHS)
 
@@ -144,9 +146,67 @@ class ReadApiIntegrationTests(ApiTestCase):
         }
         self.assertEqual(tags, self.EXPECTED_TAGS)
 
-    def test_no_write_operations_are_exposed(self):
+    def test_only_the_moderation_endpoint_accepts_writes(self):
         paths = self.schema()["paths"]
         for path, item in paths.items():
-            for key in item:
-                if key in self.HTTP_METHODS:
-                    self.assertEqual(key, "get", path)
+            methods = {key for key in item if key in self.HTTP_METHODS}
+            expected = (
+                {"post"} if path == self.MODERATION_PATH else {"get"}
+            )
+            self.assertEqual(methods, expected, path)
+
+    def test_existing_read_endpoints_remain_registered(self):
+        paths = self.schema()["paths"]
+        read_paths = self.EXPECTED_PATHS - {self.MODERATION_PATH}
+        for path in read_paths:
+            self.assertIn("get", paths[path], path)
+
+    def test_moderation_operation_documents_request_and_response(self):
+        operation = self.schema()["paths"][self.MODERATION_PATH]["post"]
+
+        self.assertEqual(operation["tags"], ["Moderation"])
+        request_body = operation["requestBody"]
+        self.assertTrue(request_body["required"])
+        self.assertEqual(
+            request_body["content"]["application/json"]["schema"],
+            {"$ref": "#/components/schemas/ModerationRequest"},
+        )
+        self.assertEqual(set(operation["responses"]), {"200", "422"})
+        self.assertEqual(
+            operation["responses"]["200"]["content"]["application/json"][
+                "schema"
+            ],
+            {"$ref": "#/components/schemas/ModerationWorkflowResponse"},
+        )
+
+    def test_moderation_request_schema_contract(self):
+        schemas = self.schema()["components"]["schemas"]
+        request_schema = schemas["ModerationRequest"]
+
+        self.assertEqual(
+            set(request_schema["properties"]),
+            {"moderator_id", "decision", "reason"},
+        )
+        self.assertEqual(
+            set(request_schema["required"]),
+            {"moderator_id", "decision", "reason"},
+        )
+        self.assertEqual(
+            request_schema["properties"]["decision"]["enum"],
+            ["warning", "suspension", "ban", "dismissal"],
+        )
+        self.assertFalse(request_schema["additionalProperties"])
+
+    def test_moderation_response_schema_reuses_report_and_action_schemas(self):
+        schemas = self.schema()["components"]["schemas"]
+        workflow_schema = schemas["ModerationWorkflowResponse"]
+
+        self.assertEqual(set(workflow_schema["properties"]), {"report", "action"})
+        self.assertEqual(
+            workflow_schema["properties"]["report"],
+            {"$ref": "#/components/schemas/ReportResponse"},
+        )
+        self.assertEqual(
+            workflow_schema["properties"]["action"],
+            {"$ref": "#/components/schemas/ModerationActionResponse"},
+        )
