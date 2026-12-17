@@ -20,6 +20,7 @@ Implemented so far:
 - Database-backed moderation services with caller-owned transactions
 - Atomic moderation workflow: assignment, decision and audit action commit or roll back together
 - FastAPI application foundation with a `/health` liveness endpoint
+- Read-only REST API (v1) for users, moderators, reports and moderation history
 
 Longer-term planned capabilities (not implemented yet):
 
@@ -99,10 +100,63 @@ Then open:
 
 The app factory does not create tables or import seed data at startup. The
 database is created explicitly with the init command in the Database section,
-and seed data is loaded with the importer.
+and seed data is loaded with the importer. Read endpoints return data only
+after the local database has been initialized and seeded.
 
-Current API status: only the liveness endpoint exists. User, report, moderator
-and moderation endpoints are not implemented yet.
+### Read API endpoints
+
+All data endpoints are read-only and live under `/api/v1`. Responses are
+validated by Pydantic schemas, not raw ORM objects.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/v1/users` | List all users, ordered by ID |
+| GET | `/api/v1/users/{user_id}` | Retrieve one user |
+| GET | `/api/v1/users/{user_id}/reports` | Reports where the user is reporter or reported user |
+| GET | `/api/v1/users/{user_id}/moderation-actions` | The user's audit actions, oldest first |
+| GET | `/api/v1/moderators` | List all moderators, including inactive ones |
+| GET | `/api/v1/moderators/{moderator_id}` | Retrieve one moderator |
+| GET | `/api/v1/reports` | List all reports, ordered by ID; optional `?status=` filter |
+| GET | `/api/v1/reports/{report_id}` | Retrieve one report |
+
+The `status` filter accepts exactly `pending`, `under_review`, `resolved` and
+`dismissed`. An invalid value returns HTTP `422`; omitting it returns every
+report. Missing records return `404` with a JSON `detail` such as
+`{"detail": "User not found"}`. No write endpoints exist yet.
+
+Example responses:
+
+```json
+GET /api/v1/users/1001
+{
+  "id": 1001,
+  "username": "user_alpha",
+  "country": "Pakistan",
+  "account_status": "active",
+  "warnings_count": 1,
+  "bans_count": 0,
+  "is_banned": false,
+  "created_at": "2026-08-01T09:00:00Z"
+}
+
+GET /api/v1/reports/5001
+{
+  "id": 5001,
+  "reporter_id": 1002,
+  "reported_user_id": 1001,
+  "category": "harassment",
+  "description": "Repeated abusive messages in chat after being asked to stop.",
+  "severity": "medium",
+  "status": "pending",
+  "assigned_moderator_id": null,
+  "created_at": "2026-09-05T12:30:00Z"
+}
+```
+
+The seed data contains no moderation actions, so
+`/api/v1/users/{user_id}/moderation-actions` returns `[]` until actions are
+recorded. Moderation workflow endpoints (assign, decide) are not implemented
+yet.
 
 ## Running the data layer
 
@@ -279,10 +333,13 @@ python -m unittest discover -s tests -p "test_action_history_service.py" -v
 python -m unittest discover -s tests -v
 ```
 
-API foundation tests live in `tests/test_api_app.py` (application factory,
-health endpoint, docs endpoint) and `tests/test_api_dependencies.py` (session
-dependency lifecycle). They use temporary SQLite databases or lightweight
-fakes and never touch the local `trust_safety.db`.
+API tests live in `tests/test_api_app.py` (factory, health, docs, OpenAPI
+contract), `tests/test_api_dependencies.py` (session dependency lifecycle) and
+the read-endpoint integration suites `tests/test_api_users.py`,
+`tests/test_api_moderators.py`, `tests/test_api_reports.py` and
+`tests/test_api_moderation_actions.py`. The integration suites run against a
+temporary SQLite database seeded through the real importer and never touch the
+local `trust_safety.db`.
 
 ## Integration testing
 
@@ -305,16 +362,17 @@ Screenshots will be added when the frontend is available.
 
 ## Project Status
 
-Currently in Sprint 4, Part 1: FastAPI foundation. The repository contains the
-project structure, product documentation, data model, synthetic seed data, a
-tested JSON data-access layer used as the initial import source, the SQLAlchemy
+Currently in Sprint 4, Part 2: read API. The repository contains the project
+structure, product documentation, data model, synthetic seed data, a tested
+JSON data-access layer used as the initial import source, the SQLAlchemy
 engine, session factory and ORM models, a repository layer for all four
 entities, a one-time importer that loads the seed data into SQLite,
 database-backed services for report assignment, moderation decisions and
 append-only action history, a workflow service that runs all three in one
-database transaction, and a FastAPI application factory with a request-scoped
-session dependency and a `/health` endpoint. Data and moderation endpoints are
-not implemented yet.
+database transaction, and a FastAPI application with a health endpoint and
+read-only v1 endpoints for users, moderators, reports and moderation history.
+Moderation workflow endpoints (assign, decide) and authentication are not
+implemented yet.
 
 ## Disclaimer
 
