@@ -23,6 +23,7 @@ Implemented so far:
 - Read-only REST API (v1) for users, moderators, reports and moderation history
 - Moderation workflow write endpoint (`POST /api/v1/reports/{report_id}/moderation`) that reuses the transactional workflow service
 - Moderator credential storage: one Argon2 password hash per moderator in a separate table, provisioned through a CLI setup command (no plaintext passwords stored or seeded)
+- Moderator login endpoint (`POST /api/v1/auth/token`): verifies the stored Argon2 hash and returns a signed, 30-minute JWT bearer token; protected endpoints and token-based identity on the moderation endpoint arrive in the next checkpoint
 
 Longer-term planned capabilities (not implemented yet):
 
@@ -40,8 +41,8 @@ In use:
 - FastAPI
 - Uvicorn
 - `httpx2` (API tests)
-- `pwdlib` with Argon2id (password hashing)
-- PyJWT (installed for the upcoming login checkpoint; not used yet)
+- `pwdlib` with Argon2id (password hashing and verification)
+- PyJWT (signed HS256 access tokens)
 - `unittest`
 
 Planned (not implemented yet):
@@ -64,7 +65,7 @@ trust-safety-operations-platform/
 ├── src/
 │   └── trust_safety/
 │       ├── api/         FastAPI app factory, session dependency and routes
-│       ├── auth/        Password hashing (Argon2) through pwdlib
+│       ├── auth/        Password hashing/verification and JWT token utilities
 │       ├── data_loader.py
 │       ├── db/          Database engine, session factory and ORM models
 │       ├── main.py      ASGI entry point exposing `app`
@@ -73,6 +74,7 @@ trust-safety-operations-platform/
 │       ├── seed_importer.py  One-time JSON seed import into the database
 │       └── services/    Assignment, decision, action-history and workflow rules
 ├── tests/               Automated tests
+├── .env.example         Required environment-variable names (no real secrets)
 ├── .gitignore
 ├── README.md
 └── requirements.txt
@@ -92,7 +94,7 @@ python -m pip install -r requirements.txt
 
 `requirements.txt` installs SQLAlchemy, FastAPI, Uvicorn with the standard
 extras, `httpx2` for Starlette's test client, `pwdlib[argon2]` for Argon2id
-password hashing, and PyJWT for the upcoming authentication checkpoint.
+password hashing, and PyJWT for signing access tokens.
 
 ## Running the API
 
@@ -116,8 +118,12 @@ write endpoint requires those tables as well.
 ### Read API endpoints
 
 The read endpoints live under `/api/v1`. Responses are validated by Pydantic
-schemas, not raw ORM objects. The single write endpoint is documented in
-[Moderation API](#moderation-api-write-endpoint).
+schemas, not raw ORM objects. The moderation workflow write endpoint is
+documented in [Moderation API](#moderation-api-write-endpoint); the login
+endpoint is documented in
+[Authentication (development setup)](#authentication-development-setup).
+Until authentication is enforced in the next checkpoint, these endpoints are
+still reachable without a token.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -133,8 +139,9 @@ schemas, not raw ORM objects. The single write endpoint is documented in
 The `status` filter accepts exactly `pending`, `under_review`, `resolved` and
 `dismissed`. An invalid value returns HTTP `422`; omitting it returns every
 report. Missing records return `404` with a JSON `detail` such as
-`{"detail": "User not found"}`. The only write endpoint is
-`POST /api/v1/reports/{report_id}/moderation`.
+`{"detail": "User not found"}`. The only write endpoints are
+`POST /api/v1/reports/{report_id}/moderation` and the login endpoint
+`POST /api/v1/auth/token`.
 
 Example responses:
 
@@ -491,8 +498,8 @@ moderator exits with an error and creates nothing.
 
 This is a development setup procedure for an existing moderator — not an
 account-registration feature, and no password is ever written to seed data,
-logs or the repository. Login and token-based authentication are not
-implemented yet; they arrive in the next checkpoints of Sprint 4 Part 4.
+logs or the repository. The credential is used by the login endpoint described
+in the next section.
 
 Run the credential tests:
 
@@ -500,6 +507,87 @@ Run the credential tests:
 python -m unittest discover -s tests -p "test_credential_repository.py" -v
 python -m unittest discover -s tests -p "test_password.py" -v
 python -m unittest discover -s tests -p "test_provisioning.py" -v
+```
+
+## Authentication (development setup)
+
+Moderator login exchanges a username and password for a signed JWT bearer
+token. Hashing/verification lives in `trust_safety.auth.password`, token
+creation/validation in `trust_safety.auth.token`, and the login rules in
+`trust_safety.services.auth_service`; the route itself only translates HTTP.
+
+**Required environment variable** (shown in `.env.example`):
+
+| Variable | Purpose |
+|---|---|
+| `TRUST_SAFETY_JWT_SECRET` | HMAC signing secret for access tokens; at least 32 characters |
+
+The secret is read from the environment on every token operation. If it is
+missing, blank or shorter than 32 characters, login fails with a generic
+`500 Internal Server Error` and never falls back to a default key. `.env` and
+other `.env.*` files are git-ignored, so only the variable name in
+`.env.example` is committed — never a real secret.
+
+For local development, generate a secret and set it in the current PowerShell
+session before starting the API:
+
+```powershell
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+$env:TRUST_SAFETY_JWT_SECRET = "<paste the generated value here>"
+uvicorn trust_safety.main:app --app-dir src --reload
+```
+
+The API does not load `.env` files automatically; set the variable in the
+shell or your process manager.
+
+### Logging in
+
+```text
+POST /api/v1/auth/token
+{
+  "username": "mod_sarah",
+  "password": "<the password you provisioned for this moderator>"
+}
+```
+
+Illustrative response (not a real token):
+
+```json
+{
+  "access_token": "<signed-jwt-access-token>",
+  "token_type": "bearer"
+}
+```
+
+PowerShell example:
+
+```powershell
+$body = @{ username = "mod_sarah"; password = "<your-provisioned-password>" } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/auth/token" -ContentType "application/json" -Body $body
+```
+
+- **Token contents:** only `sub` (the moderator ID as a string) and `exp`
+  (issued time plus 30 minutes). No email, username or password is placed in
+  the token, and the response never contains a password hash.
+- **Algorithm:** tokens are signed with HS256. Validation accepts only HS256
+  and ignores the algorithm named in the incoming token.
+- **Failures:** wrong password, unknown username, a moderator without a
+  credential, blank input and an inactive account all return `401` with the
+  same `{"detail": "Invalid username or password."}` body and a
+  `WWW-Authenticate: Bearer` header, so the response does not reveal which
+  check failed. Missing or extra request fields return `422`.
+- **Not enforced yet:** the login endpoint issues and the token module
+  validates tokens, but the read endpoints and the moderation endpoint are not
+  protected until the next checkpoint; the moderation request still accepts
+  `moderator_id` in the body for now.
+
+Run the authentication tests:
+
+```powershell
+python -m unittest discover -s tests -p "test_password.py" -v
+python -m unittest discover -s tests -p "test_token.py" -v
+python -m unittest discover -s tests -p "test_auth_service.py" -v
+python -m unittest discover -s tests -p "test_api_auth.py" -v
 ```
 
 ## Running the tests
@@ -517,9 +605,14 @@ read-endpoint integration suites `tests/test_api_users.py`,
 business-rule failures and transaction rollback through HTTP). The credential
 storage suite lives in `tests/test_credential_repository.py`,
 `tests/test_password.py` and `tests/test_provisioning.py` (plus
-`ModeratorCredentialModelTests` in `tests/test_models.py`). The integration
-suites run against a temporary SQLite database seeded through the real importer
-and never touch the local `trust_safety.db`.
+`ModeratorCredentialModelTests` in `tests/test_models.py`). Authentication is
+covered by `tests/test_password.py` (hashing, verification), `tests/test_token.py`
+(token creation, expiry, tampering, wrong secret, algorithm confusion, secret
+configuration), `tests/test_auth_service.py` (login service success and generic
+failures) and `tests/test_api_auth.py` (HTTP login, validation, generic 401s
+and missing-secret 500). The integration suites run against a temporary SQLite
+database seeded through the real importer and never touch the local
+`trust_safety.db`.
 
 ## Integration testing
 
@@ -542,22 +635,25 @@ Screenshots will be added when the frontend is available.
 
 ## Project Status
 
-Currently in Sprint 4, Part 4 (in progress), Checkpoint 1: moderator credential
-storage. The repository contains the project structure, product documentation,
-data model, synthetic seed data, a tested JSON data-access layer used as the
-initial import source, the SQLAlchemy engine, session factory and ORM models,
-a repository layer for all persisted entities (including moderator
+Currently in Sprint 4, Part 4 (in progress), Checkpoint 2: moderator login and
+JWT authentication. The repository contains the project structure, product
+documentation, data model, synthetic seed data, a tested JSON data-access layer
+used as the initial import source, the SQLAlchemy engine, session factory and
+ORM models, a repository layer for all persisted entities (including moderator
 credentials), a one-time importer that loads the seed data into SQLite,
 database-backed services for report assignment, moderation decisions and
 append-only action history, a workflow service that runs all three in one
 database transaction, Argon2 password-hash storage provisioned through a CLI
-setup command, and a FastAPI application with a health endpoint, read-only v1
-endpoints for users, moderators, reports and moderation history, and a
-moderation workflow endpoint
+setup command, password verification and signed 30-minute HS256 access tokens
+with a login endpoint (`POST /api/v1/auth/token`), and a
+FastAPI application with a health endpoint, read-only v1 endpoints for users,
+moderators, reports and moderation history, and a moderation workflow endpoint
 (`POST /api/v1/reports/{report_id}/moderation`) that exposes the transactional
-workflow over HTTP. Login, token-based authentication and endpoint
-authorization (Checkpoints 2–4), separate assign/decide endpoints and
-concurrency control are not implemented yet.
+workflow over HTTP. Endpoint authorization (Checkpoint 3), security
+verification/documentation (Checkpoint 4), separate assign/decide endpoints and
+concurrency control are not implemented yet: the existing read and moderation
+endpoints are still reachable without a token, and the moderation request still
+accepts `moderator_id` in its body until Checkpoint 3.
 
 ## Disclaimer
 
