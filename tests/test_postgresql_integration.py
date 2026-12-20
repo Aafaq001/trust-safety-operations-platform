@@ -786,6 +786,7 @@ class LivePostgreSQLModerationWorkflowTests(LivePostgreSQLSchemaTestCase):
             self.assertIsNone(target.assigned_moderator_id)
             reported_user_id = target.reported_user_id
 
+        with self.Session() as session:
             result = process_report(session, 5001, 2001, "ban", BAN_REASON)
 
             self.assertEqual(result.report.status, "resolved")
