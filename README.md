@@ -37,7 +37,8 @@ Longer-term planned capabilities (not implemented yet):
 In use:
 
 - Python
-- SQLAlchemy 2.x (SQLite for local development)
+- SQLAlchemy 2.x (SQLite for local development and tests; PostgreSQL as runtime database)
+- `psycopg[binary]` (PostgreSQL driver)
 - FastAPI
 - Uvicorn
 - `httpx2` (API tests)
@@ -47,7 +48,7 @@ In use:
 
 Planned (not implemented yet):
 
-- PostgreSQL
+- Alembic schema migrations
 - React
 - TypeScript
 - Docker
@@ -65,7 +66,7 @@ trust-safety-operations-platform/
 │       ├── api/         FastAPI app factory, session dependency and routes
 │       ├── auth/        Password hashing/verification and JWT token utilities
 │       ├── data_loader.py
-│       ├── db/          Database engine, session factory and ORM models
+│       ├── db/          Database URL config, engine, session factory and ORM models
 │       ├── main.py      ASGI entry point exposing `app`
 │       ├── provisioning.py  CLI that sets a moderator's password hash
 │       ├── repositories/  Database access for users, moderators, credentials, reports, actions
@@ -90,9 +91,10 @@ python -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-`requirements.txt` installs SQLAlchemy, FastAPI, Uvicorn with the standard
-extras, `httpx2` for Starlette's test client, `pwdlib[argon2]` for Argon2id
-password hashing, and PyJWT for signing access tokens.
+`requirements.txt` installs SQLAlchemy, the `psycopg[binary]` PostgreSQL
+driver, FastAPI, Uvicorn with the standard extras, `httpx2` for Starlette's
+test client, `pwdlib[argon2]` for Argon2id password hashing, and PyJWT for
+signing access tokens.
 
 ## Running the API
 
@@ -108,10 +110,13 @@ Then open:
 - Interactive Swagger documentation: `http://127.0.0.1:8000/docs`
 
 The app factory does not create tables or import seed data at startup. The
-database is created explicitly with the init command in the Database section,
-and seed data is loaded with the importer. Read endpoints return data only
-after the local database has been initialized and seeded, and the moderation
-write endpoint requires those tables as well.
+database URL is selected by `TRUST_SAFETY_DATABASE_URL`, which defaults to
+the local SQLite file at the repository root; see the Database section for
+SQLite and PostgreSQL configuration. The database is created explicitly with
+the init command in the Database section, and seed data is loaded with the
+importer. Read endpoints return data only after the database has been
+initialized and seeded, and the moderation write endpoint requires those
+tables as well.
 
 ### Read API endpoints
 
@@ -397,20 +402,60 @@ same report.
 
 ## Database
 
-`src/trust_safety/db/` contains the SQLAlchemy 2.x foundation: a database URL,
-an engine factory, a session factory, a shared declarative base and five ORM
-models (`User`, `Moderator`, `ModeratorCredential`, `Report`,
-`ModerationAction`) with foreign keys and CHECK constraints. Local development
-uses SQLite at `trust_safety.db` in the repository root, which is git-ignored.
-The models avoid SQLite-only SQL so PostgreSQL can be used later. Timestamps
-are timezone-aware UTC through the `UTCDateTime` column type; naive datetimes
-are rejected.
+`src/trust_safety/db/` contains the SQLAlchemy 2.x foundation: environment
+driven URL configuration (`config.py`), an engine factory, a session factory,
+a shared declarative base and five ORM models (`User`, `Moderator`,
+`ModeratorCredential`, `Report`, `ModerationAction`) with foreign keys and
+CHECK constraints. Timestamps are timezone-aware UTC through the
+`UTCDateTime` column type; naive datetimes are rejected. SQLite is the fast
+local development and test database; PostgreSQL is the supported runtime
+database. The models avoid SQLite-only SQL.
 
-Initialize the local database (creates the five tables):
+### Database URL configuration
+
+The application selects its database from the `TRUST_SAFETY_DATABASE_URL`
+environment variable:
+
+| Situation | Result |
+| --- | --- |
+| Variable not set | Default SQLite file `trust_safety.db` in the repository root (git-ignored), unchanged from earlier setup |
+| `sqlite:///...` | That SQLite database file is used |
+| `postgresql+psycopg://...` | PostgreSQL is used through the psycopg 3 (`psycopg[binary]`) driver |
+| Empty or whitespace-only value | `DatabaseConfigurationError` with a clear message; the app does not fall back silently |
+| Any other value, including plain `postgresql://` | `DatabaseConfigurationError`; the explicit `postgresql+psycopg://` scheme is required so psycopg2 is never pulled in silently |
+
+The variable is read from the process environment on every lookup; no `.env`
+file is loaded automatically. The URL is never printed or logged because
+PostgreSQL URLs can contain credentials.
+
+```powershell
+# SQLite (also what you get when the variable is unset)
+$env:TRUST_SAFETY_DATABASE_URL = "sqlite:///C:/data/trust_safety.db"
+
+# PostgreSQL through psycopg 3 (placeholders only; never commit real credentials)
+$env:TRUST_SAFETY_DATABASE_URL = "postgresql+psycopg://USERNAME:PASSWORD@localhost:5432/trust_safety"
+```
+
+PostgreSQL URLs are accepted and select the `postgresql` dialect with the
+`psycopg` driver without connecting at engine creation time, so no running
+PostgreSQL server is needed to configure or start the app or to call
+`/health`. Database queries against PostgreSQL require a reachable server and
+a schema; schema migrations with Alembic are not implemented yet.
+
+### Engine lifecycle
+
+When `create_app()` is called without an injected session factory, the
+application creates an engine from the configured URL and disposes of that
+engine during FastAPI shutdown (lifespan). When tests inject their own
+session factory, that engine stays owned by the caller and the application
+never disposes of it. Application startup never creates tables or imports
+seed data.
+
+Initialize a local SQLite database (creates the five tables):
 
 ```powershell
 $env:PYTHONPATH = "src"
-python -c "from trust_safety.db.database import make_engine, create_tables; create_tables(make_engine())"
+python -c "from trust_safety.db.config import get_database_url; from trust_safety.db.database import make_engine, create_tables; create_tables(make_engine(get_database_url()))"
 ```
 
 **Database-backed services are implemented.** The assignment, decision and
@@ -433,6 +478,7 @@ Run the database tests:
 
 ```powershell
 python -m unittest discover -s tests -p "test_database.py" -v
+python -m unittest discover -s tests -p "test_db_config.py" -v
 python -m unittest discover -s tests -p "test_models.py" -v
 ```
 
@@ -809,6 +855,15 @@ separately in `tests/test_workflow_service.py`.
 Screenshots will be added when the frontend is available.
 
 ## Project Status
+
+Sprint 5, Part 1 (PostgreSQL readiness): environment-driven database URL
+configuration (`TRUST_SAFETY_DATABASE_URL`, defaulting to the local SQLite
+file), `psycopg[binary]` PostgreSQL driver support, and application-owned
+engine disposal during shutdown. SQLite remains the default local and test
+database; a PostgreSQL URL selects the `postgresql` dialect with the
+`psycopg` driver without requiring a live server yet. Alembic schema
+migrations and verification against a live PostgreSQL server are not
+implemented yet (later sprint parts).
 
 Sprint 4, Part 4 (Checkpoints 1–4 complete): API hardening, authentication and
 authorization. The repository contains the project structure, product
