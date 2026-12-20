@@ -1,18 +1,29 @@
 """Tests for the FastAPI application factory and health endpoint."""
 
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy import inspect, text  # noqa: E402
+from sqlalchemy.engine import Engine, make_url  # noqa: E402
+from sqlalchemy.orm import sessionmaker  # noqa: E402
 
 from api_support import ApiTestCase  # noqa: E402
+import trust_safety.api.app as app_module  # noqa: E402
 from trust_safety.api.app import create_app  # noqa: E402
+from trust_safety.db.config import (  # noqa: E402
+    DATABASE_URL_ENV,
+    DatabaseConfigurationError,
+)
 from trust_safety.db.database import (  # noqa: E402
+    create_tables,
     make_engine,
     make_session_factory,
 )
@@ -57,6 +68,164 @@ class ApplicationFactoryTests(unittest.TestCase):
         self.assertIsInstance(app, FastAPI)
         with TestClient(app) as client:
             self.assertEqual(client.get("/health").status_code, 200)
+
+
+class ApplicationDatabaseLifecycleTests(unittest.TestCase):
+    """Configured database URL and engine ownership around create_app()."""
+
+    EXPECTED_TABLES = {
+        "users",
+        "moderators",
+        "moderator_credentials",
+        "reports",
+        "moderation_actions",
+    }
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db_path = Path(self.tmp.name) / "app.db"
+        self.database_url = f"sqlite:///{self.db_path.as_posix()}"
+        env_patcher = mock.patch.dict(
+            os.environ, {DATABASE_URL_ENV: self.database_url}
+        )
+        env_patcher.start()
+        self.addCleanup(env_patcher.stop)
+
+        self.created_engines = []
+        real_make_engine = make_engine
+
+        def recording_make_engine(url):
+            engine = real_make_engine(url)
+            self.created_engines.append(engine)
+            self.addCleanup(engine.dispose)
+            return engine
+
+        factory_patcher = mock.patch.object(
+            app_module, "make_engine", recording_make_engine
+        )
+        factory_patcher.start()
+        self.addCleanup(factory_patcher.stop)
+
+    def record_dispose_calls(self):
+        calls = []
+        real_dispose = Engine.dispose
+
+        def recording_dispose(engine, close=True):
+            calls.append(engine)
+            return real_dispose(engine, close=close)
+
+        patcher = mock.patch.object(Engine, "dispose", recording_dispose)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return calls
+
+    def test_app_without_injected_factory_uses_configured_url(self):
+        app = create_app()
+
+        self.assertEqual(len(self.created_engines), 1)
+        engine = self.created_engines[0]
+        self.assertEqual(engine.url, make_url(self.database_url))
+        self.assertEqual(engine.dialect.name, "sqlite")
+        self.assertIsInstance(app.state.session_factory, sessionmaker)
+        with app.state.session_factory() as session:
+            self.assertIs(session.get_bind(), engine)
+
+    def test_app_with_injected_factory_uses_that_exact_factory(self):
+        engine = make_engine(self.database_url)
+        self.addCleanup(engine.dispose)
+        factory = make_session_factory(engine)
+
+        app = create_app(factory)
+
+        self.assertIs(app.state.session_factory, factory)
+        self.assertEqual(self.created_engines, [])
+
+    def test_shutdown_disposes_internally_owned_engine(self):
+        app = create_app()
+        engine = self.created_engines[0]
+        dispose_calls = self.record_dispose_calls()
+
+        with TestClient(app) as client:
+            response = client.get("/health")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(dispose_calls, [])
+
+        self.assertEqual(dispose_calls, [engine])
+
+    def test_shutdown_does_not_dispose_injected_engine(self):
+        engine = make_engine(self.database_url)
+        self.addCleanup(engine.dispose)
+        factory = make_session_factory(engine)
+        app = create_app(factory)
+        dispose_calls = self.record_dispose_calls()
+
+        with TestClient(app) as client:
+            response = client.get("/health")
+            self.assertEqual(response.status_code, 200)
+
+        self.assertEqual(dispose_calls, [])
+        create_tables(engine)
+        with factory() as session:
+            self.assertEqual(session.execute(text("SELECT 1")).scalar(), 1)
+
+    def test_health_stays_up_with_unreachable_configured_database(self):
+        url = "postgresql+psycopg://ts_user:secret@127.0.0.1:1/trust_safety"
+        with mock.patch.dict(os.environ, {DATABASE_URL_ENV: url}):
+            app = create_app()
+
+        engine = self.created_engines[0]
+        self.assertEqual(engine.dialect.name, "postgresql")
+        self.assertEqual(engine.dialect.driver, "psycopg")
+
+        with TestClient(app) as client:
+            response = client.get("/health")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"status": "ok"})
+
+    def test_app_creation_does_not_create_tables_or_import_seeds(self):
+        app = create_app()
+
+        self.assertFalse(self.db_path.exists())
+
+        with TestClient(app) as client:
+            self.assertEqual(client.get("/health").status_code, 200)
+
+        self.assertFalse(self.db_path.exists())
+
+        engine = self.created_engines[0]
+        create_tables(engine)
+        self.assertEqual(
+            set(inspect(engine).get_table_names()), self.EXPECTED_TABLES
+        )
+        with app.state.session_factory() as session:
+            for table in (
+                "users",
+                "moderators",
+                "reports",
+                "moderation_actions",
+            ):
+                count = session.execute(
+                    text(f"SELECT COUNT(*) FROM {table}")
+                ).scalar()
+                self.assertEqual(count, 0, table)
+
+    def test_invalid_configured_url_fails_app_creation(self):
+        for value in (
+            "",
+            "   ",
+            "postgresql://ts_user:topsecret@localhost/trust_safety",
+        ):
+            with self.subTest(value=repr(value)):
+                with mock.patch.dict(
+                    os.environ, {DATABASE_URL_ENV: value}
+                ):
+                    with self.assertRaises(DatabaseConfigurationError) as ctx:
+                        create_app()
+                self.assertIn(DATABASE_URL_ENV, str(ctx.exception))
+                self.assertNotIn("topsecret", str(ctx.exception))
+        self.assertEqual(self.created_engines, [])
 
 
 class HealthEndpointTests(unittest.TestCase):
