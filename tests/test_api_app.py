@@ -211,6 +211,17 @@ class ApplicationDatabaseLifecycleTests(unittest.TestCase):
                 ).scalar()
                 self.assertEqual(count, 0, table)
 
+    def test_app_startup_does_not_apply_schema_migrations(self):
+        self.db_path.touch()
+        app = create_app()
+
+        with TestClient(app) as client:
+            self.assertEqual(client.get("/health").status_code, 200)
+
+        self.assertEqual(
+            inspect(self.created_engines[0]).get_table_names(), []
+        )
+
     def test_invalid_configured_url_fails_app_creation(self):
         for value in (
             "",
