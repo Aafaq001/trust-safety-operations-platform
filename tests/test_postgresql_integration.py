@@ -26,11 +26,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from alembic import command  # noqa: E402
 from alembic.config import Config  # noqa: E402
-from sqlalchemy import inspect, text  # noqa: E402
+from sqlalchemy import inspect, select, text  # noqa: E402
 from sqlalchemy.engine import make_url  # noqa: E402
+from sqlalchemy.exc import IntegrityError  # noqa: E402
 
+from repository_support import (  # noqa: E402
+    CREATED_AT,
+    moderation_action,
+    moderator,
+    report,
+    user,
+)
 from trust_safety.db.config import DATABASE_URL_ENV, get_database_url  # noqa: E402
-from trust_safety.db.database import make_engine  # noqa: E402
+from trust_safety.db.database import (  # noqa: E402
+    make_engine,
+    make_session_factory,
+)
+from trust_safety.db.models import ModeratorCredential, User  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ALEMBIC_INI = REPO_ROOT / "alembic.ini"
@@ -364,6 +376,205 @@ class LivePostgreSQLAlembicMigrationTests(LivePostgreSQLTestCase):
             self.table_names(), EXPECTED_TABLES | {"alembic_version"}
         )
         self.assertEqual(self.alembic_version_rows(), [INITIAL_REVISION])
+
+
+def moderator_credential(moderator_id=2001, **overrides):
+    values = {
+        "moderator_id": moderator_id,
+        "password_hash": "$argon2id$v=19$m=65536,t=3,p=4$c2FsdA$aGFzaA",
+        "created_at": CREATED_AT,
+    }
+    values.update(overrides)
+    return ModeratorCredential(**values)
+
+
+class LivePostgreSQLSchemaTestCase(LivePostgreSQLTestCase):
+    """Base for live tests that need a freshly migrated, empty schema."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.engine = cls.configured_engine()
+        cls.addClassCleanup(cls.engine.dispose)
+        cls.Session = make_session_factory(cls.engine)
+        cls.reset_schema_to_head()
+
+    @classmethod
+    def alembic_config(cls):
+        return Config(str(ALEMBIC_INI))
+
+    @classmethod
+    def reset_schema_to_head(cls):
+        try:
+            command.downgrade(cls.alembic_config(), "base")
+            command.upgrade(cls.alembic_config(), "head")
+        except Exception as exc:
+            raise AssertionError(
+                "Alembic schema reset failed for the PostgreSQL test database: "
+                + scrub_database_url(str(exc), cls.database_url)
+            ) from None
+
+    def setUp(self):
+        with self.engine.begin() as connection:
+            connection.execute(
+                text(
+                    "TRUNCATE TABLE moderation_actions, reports, "
+                    "moderator_credentials, moderators, users "
+                    "RESTART IDENTITY CASCADE"
+                )
+            )
+
+    def open_session(self):
+        session = self.Session()
+        self.addCleanup(session.close)
+        return session
+
+
+class LivePostgreSQLConstraintTests(LivePostgreSQLSchemaTestCase):
+    def add_base_records(self):
+        with self.Session() as session:
+            session.add_all(
+                [
+                    user(1001, "user_alpha"),
+                    user(1002, "user_beta"),
+                    moderator(2001, "mod_sarah"),
+                ]
+            )
+            session.commit()
+
+    def assert_rejected(self, instance):
+        session = self.open_session()
+        session.add(instance)
+        with self.assertRaises(IntegrityError):
+            session.commit()
+        session.rollback()
+        self.assertEqual(
+            session.execute(text("SELECT 1")).scalar_one(),
+            1,
+            "Session was not usable after rolling back the failed transaction",
+        )
+
+    def test_primary_keys_reject_duplicate_ids(self):
+        self.add_base_records()
+        self.assert_rejected(user(1001, "user_other"))
+
+    def test_duplicate_usernames_and_emails_are_rejected(self):
+        self.add_base_records()
+        with self.subTest(field="users.username"):
+            self.assert_rejected(user(1003, "user_alpha"))
+        with self.subTest(field="moderators.username"):
+            self.assert_rejected(
+                moderator(2002, "mod_sarah", email="mod2002@example.com")
+            )
+        with self.subTest(field="moderators.email"):
+            self.assert_rejected(
+                moderator(2003, "mod_other", email="mod_sarah@example.com")
+            )
+
+    def test_duplicate_moderator_credentials_are_rejected(self):
+        self.add_base_records()
+        with self.Session() as session:
+            session.add(moderator_credential(moderator_id=2001))
+            session.commit()
+
+        self.assert_rejected(moderator_credential(moderator_id=2001))
+
+        with self.Session() as session:
+            stored = session.scalars(select(ModeratorCredential)).all()
+            self.assertEqual(len(stored), 1)
+            self.assertEqual(stored[0].moderator_id, 2001)
+
+    def test_foreign_keys_reject_invalid_references(self):
+        self.add_base_records()
+        cases = [
+            ("report reporter", report(5001, reporter_id=9999)),
+            ("report reported user", report(5002, reported_user_id=9999)),
+            (
+                "report assigned moderator",
+                report(5003, assigned_moderator_id=9999),
+            ),
+            ("credential moderator", moderator_credential(9999)),
+            ("action user", moderation_action(user_id=9999)),
+            ("action moderator", moderation_action(moderator_id=9999)),
+            ("action report", moderation_action(report_id=9999)),
+        ]
+        for label, row in cases:
+            with self.subTest(reference=label):
+                self.assert_rejected(row)
+
+    def test_self_reports_are_rejected(self):
+        self.add_base_records()
+        self.assert_rejected(
+            report(5001, reporter_id=1001, reported_user_id=1001)
+        )
+
+    def test_invalid_report_status_is_rejected(self):
+        self.add_base_records()
+        with self.subTest(field="status"):
+            self.assert_rejected(report(5001, status="open"))
+        with self.subTest(field="category"):
+            self.assert_rejected(report(5002, category="gossip"))
+        with self.subTest(field="severity"):
+            self.assert_rejected(report(5003, severity="extreme"))
+
+    def test_invalid_moderation_action_is_rejected(self):
+        self.add_base_records()
+        self.assert_rejected(moderation_action(action="fine"))
+
+    def test_blank_fields_are_rejected(self):
+        self.add_base_records()
+        with self.subTest(field="users.username", value="empty"):
+            self.assert_rejected(user(1003, ""))
+        with self.subTest(field="users.username", value="whitespace"):
+            self.assert_rejected(user(1004, "   "))
+        with self.subTest(field="moderators.username", value="empty"):
+            self.assert_rejected(
+                moderator(2002, "", email="mod2002@example.com")
+            )
+        with self.subTest(field="moderators.username", value="whitespace"):
+            self.assert_rejected(
+                moderator(2003, "   ", email="mod2003@example.com")
+            )
+        with self.subTest(field="moderator_credentials.password_hash", value="empty"):
+            self.assert_rejected(moderator_credential(password_hash=""))
+        with self.subTest(
+            field="moderator_credentials.password_hash", value="whitespace"
+        ):
+            self.assert_rejected(moderator_credential(password_hash="   "))
+        with self.subTest(field="reports.description", value="empty"):
+            self.assert_rejected(report(5001, description=""))
+        with self.subTest(field="reports.description", value="whitespace"):
+            self.assert_rejected(report(5002, description="   "))
+        with self.subTest(field="moderation_actions.reason", value="empty"):
+            self.assert_rejected(moderation_action(reason=""))
+        with self.subTest(field="moderation_actions.reason", value="whitespace"):
+            self.assert_rejected(moderation_action(reason="   "))
+
+    def test_inconsistent_banned_state_is_rejected(self):
+        with self.subTest(case="banned status without flag"):
+            self.assert_rejected(
+                user(1003, "user_gamma", account_status="banned", is_banned=False)
+            )
+        with self.subTest(case="flag without banned status"):
+            self.assert_rejected(
+                user(1004, "user_delta", account_status="active", is_banned=True)
+            )
+
+        with self.Session() as session:
+            session.add(
+                user(
+                    1005,
+                    "user_banned",
+                    account_status="banned",
+                    is_banned=True,
+                )
+            )
+            session.commit()
+        with self.Session() as session:
+            stored = session.get(User, 1005)
+            self.assertIsNotNone(stored)
+            self.assertEqual(stored.account_status, "banned")
+            self.assertTrue(stored.is_banned)
 
 
 if __name__ == "__main__":
