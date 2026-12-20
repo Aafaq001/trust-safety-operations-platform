@@ -1,5 +1,6 @@
 """HTTP security tests: authentication, authorization and identity handling."""
 
+import logging
 import os
 import sys
 from datetime import datetime, timedelta, timezone
@@ -40,6 +41,7 @@ from trust_safety.repositories import (  # noqa: E402
     moderation_action_repository,
     moderator_repository,
     report_repository,
+    user_repository,
 )
 
 PROTECTED_READ_PATHS = [
@@ -52,6 +54,18 @@ PROTECTED_READ_PATHS = [
     "/api/v1/reports",
     "/api/v1/reports/5001",
 ]
+PROTECTED_ROUTE_TEMPLATES = {
+    "/api/v1/users",
+    "/api/v1/users/{user_id}",
+    "/api/v1/users/{user_id}/reports",
+    "/api/v1/users/{user_id}/moderation-actions",
+    "/api/v1/moderators",
+    "/api/v1/moderators/{moderator_id}",
+    "/api/v1/reports",
+    "/api/v1/reports/{report_id}",
+    "/api/v1/reports/{report_id}/moderation",
+}
+PUBLIC_ROUTE_TEMPLATES = {"/health", "/api/v1/auth/token"}
 HEALTH_PATH = "/health"
 LOGIN_PATH = "/api/v1/auth/token"
 MODERATION_URL = "/api/v1/reports/5001/moderation"
@@ -72,6 +86,23 @@ def encode_token(payload, secret=TEST_JWT_SECRET, algorithm=JWT_ALGORITHM):
 
 def future_exp():
     return datetime.now(timezone.utc) + timedelta(minutes=10)
+
+
+class _ListHandler(logging.Handler):
+    def __init__(self):
+        super().__init__(level=logging.DEBUG)
+        self.messages = []
+
+    def emit(self, record):
+        self.messages.append(self.format(record))
+
+
+def concrete_url(route_template):
+    return (
+        route_template.replace("{user_id}", "1001")
+        .replace("{moderator_id}", "2001")
+        .replace("{report_id}", "5001")
+    )
 
 
 class SecurityTestCase(ApiTestCase):
@@ -365,6 +396,65 @@ class LoginIssuedTokenTests(SecurityTestCase):
         self.assertEqual(response.status_code, 200, response.text)
 
 
+class CredentialNonDisclosureTests(SecurityTestCase):
+    DEV_PASSWORD = "correct horse battery staple"
+
+    def test_moderator_read_endpoints_never_expose_credentials(self):
+        password_hash = hash_password(self.DEV_PASSWORD)
+        credential_repository.create_credential(
+            self.session, ACTIVE_MODERATOR_ID, password_hash
+        )
+        self.session.commit()
+
+        for path in ("/api/v1/moderators", "/api/v1/moderators/2001"):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertIn("mod_sarah", response.text)
+                self.assertNotIn(self.DEV_PASSWORD, response.text)
+                self.assertNotIn(password_hash, response.text)
+                self.assertNotIn("$argon2", response.text)
+                self.assertNotIn("password_hash", response.text)
+                self.assertNotIn("password", response.text.lower())
+                self.assertNotIn("credential", response.text.lower())
+
+
+class SecretLoggingTests(SecurityTestCase):
+    DEV_PASSWORD = "correct horse battery staple"
+
+    def test_login_and_authenticated_calls_do_not_log_secrets(self):
+        password_hash = hash_password(self.DEV_PASSWORD)
+        credential_repository.create_credential(
+            self.session, ACTIVE_MODERATOR_ID, password_hash
+        )
+        self.session.commit()
+
+        handler = _ListHandler()
+        root_logger = logging.getLogger()
+        previous_level = root_logger.level
+        root_logger.addHandler(handler)
+        root_logger.setLevel(logging.DEBUG)
+        self.addCleanup(root_logger.setLevel, previous_level)
+        self.addCleanup(root_logger.removeHandler, handler)
+
+        login = self.anonymous_client.post(
+            LOGIN_PATH,
+            json={"username": "mod_sarah", "password": self.DEV_PASSWORD},
+        )
+        self.assertEqual(login.status_code, 200, login.text)
+        token = login.json()["access_token"]
+        read = self.client.get("/api/v1/users")
+        self.assertEqual(read.status_code, 200, read.text)
+        moderation = self.client.post(MODERATION_URL, json=VALID_MODERATION_BODY)
+        self.assertEqual(moderation.status_code, 200, moderation.text)
+
+        logged = "\n".join(handler.messages)
+        self.assertNotIn(self.DEV_PASSWORD, logged)
+        self.assertNotIn(password_hash, logged)
+        self.assertNotIn("$argon2", logged)
+        self.assertNotIn(token, logged)
+
+
 class ModerationAuthenticationTests(SecurityTestCase):
     def test_unauthenticated_moderation_is_rejected(self):
         response = self.anonymous_client.post(
@@ -572,6 +662,71 @@ class ProtectedEndpointConfigurationFailureTests(SecurityTestCase):
                 self.assertNotIn(JWT_SECRET_ENV, response.text)
                 self.assertNotIn("too-short", response.text)
                 self.assertNotIn("Traceback", response.text)
+
+    def test_health_stays_public_when_signing_secret_is_missing(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(JWT_SECRET_ENV, None)
+            health = self.anonymous_client.get(HEALTH_PATH)
+            with TestClient(
+                self.app,
+                headers=self.auth_headers,
+                raise_server_exceptions=False,
+            ) as client:
+                protected = client.get("/api/v1/users")
+
+        self.assertEqual(health.status_code, 200)
+        self.assertEqual(health.json(), {"status": "ok"})
+        self.assertEqual(protected.status_code, 500)
+        self.assertEqual(protected.text, "Internal Server Error")
+
+
+class RouteProtectionSweepTests(SecurityTestCase):
+    def _operations(self):
+        paths = self.app.openapi()["paths"]
+        return sorted(
+            (method.upper(), path)
+            for path, operations in paths.items()
+            for method in operations
+        )
+
+    def test_every_non_public_route_rejects_missing_token(self):
+        operations = self._operations()
+        self.assertEqual(
+            {path for _, path in operations},
+            PUBLIC_ROUTE_TEMPLATES | PROTECTED_ROUTE_TEMPLATES,
+        )
+
+        for method, path in operations:
+            if path in PUBLIC_ROUTE_TEMPLATES:
+                continue
+            with self.subTest(method=method, path=path):
+                body = (
+                    VALID_MODERATION_BODY if method == "POST" else None
+                )
+                response = self.anonymous_client.request(
+                    method, concrete_url(path), json=body
+                )
+                self.assert_401(response, NOT_AUTHENTICATED_DETAIL)
+
+
+class InternalErrorDisclosureTests(SecurityTestCase):
+    def test_unexpected_read_failure_returns_generic_500(self):
+        sentinel = "internal-error-detail-sentinel"
+        with mock.patch.object(
+            user_repository, "list_users", side_effect=RuntimeError(sentinel)
+        ):
+            with TestClient(
+                self.app,
+                headers=self.auth_headers,
+                raise_server_exceptions=False,
+            ) as client:
+                response = client.get("/api/v1/users")
+
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.text, "Internal Server Error")
+        self.assertNotIn(sentinel, response.text)
+        self.assertNotIn("RuntimeError", response.text)
+        self.assertNotIn("Traceback", response.text)
 
 
 class RequestSessionSharingTests(SecurityTestCase):
