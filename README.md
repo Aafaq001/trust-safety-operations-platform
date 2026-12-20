@@ -442,7 +442,8 @@ PostgreSQL URLs are accepted and select the `postgresql` dialect with the
 `psycopg` driver without connecting at engine creation time, so no running
 PostgreSQL server is needed to configure or start the app or to call
 `/health`. Database queries against PostgreSQL require a reachable server and
-a schema; schema migrations with Alembic are not implemented yet.
+a migrated schema; see [Schema migrations (Alembic)](#schema-migrations-alembic)
+and [docs/postgresql_setup.md](docs/postgresql_setup.md).
 
 ### Engine lifecycle
 
@@ -489,7 +490,10 @@ a `postgresql+psycopg://...` URL.
 The automated tests continue to build temporary SQLite databases with
 `create_tables()` so the existing test workflow stays fast. A separate
 migration test module applies the real Alembic revisions to temporary SQLite
-databases and checks that the migrated schema matches the models.
+databases and checks that the migrated schema matches the models. Live
+PostgreSQL integration tests are opt-in and require a dedicated disposable
+database via `TRUST_SAFETY_TEST_POSTGRESQL_URL`; see
+[docs/postgresql_setup.md](docs/postgresql_setup.md).
 
 For a quick local SQLite setup you can still create the five tables directly
 with `create_tables()` (this does not record an Alembic revision):
@@ -900,6 +904,18 @@ separately in `tests/test_workflow_service.py`.
 Screenshots will be added when the frontend is available.
 
 ## Project Status
+
+Sprint 5, Part 3 (Live PostgreSQL integration and verification): opt-in live
+PostgreSQL integration tests in `tests/test_postgresql_integration.py` cover
+connection/dialect/disposal, the full Alembic lifecycle, schema constraints,
+seed import and transaction ownership, moderation workflow and rollback
+atomicity, and UTC timestamp behavior. Verified against a disposable
+PostgreSQL 18.7 (Neon) database: 29 integration tests passed, the full suite
+passed normally and with deprecation warnings as errors (472 tests each),
+Alembic upgrade/current/check/repeat/downgrade/re-upgrade all succeeded, the
+final schema was at `0001_initial_schema` with empty application tables, and
+`pip check` reported no broken requirements. See
+[docs/postgresql_setup.md](docs/postgresql_setup.md).
 
 Sprint 5, Part 2 (Alembic schema migrations): versioned schema management in
 `migrations/` with the initial revision `0001_initial_schema` creating all
