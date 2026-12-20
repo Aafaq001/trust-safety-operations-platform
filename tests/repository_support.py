@@ -18,9 +18,14 @@ from trust_safety.db.database import (  # noqa: E402
     make_session_factory,
 )
 from trust_safety.db.models import (  # noqa: E402
+    CaseEvent,
+    CaseReport,
+    InvestigationCase,
+    InvestigationNote,
     Moderator,
     ModerationAction,
     Report,
+    ReportEvidence,
     User,
 )
 
@@ -101,6 +106,124 @@ def moderation_action(
         values["id"] = action_id
     values.update(overrides)
     return ModerationAction(**values)
+
+
+def investigation_note(
+    note_id=None,
+    report_id=5001,
+    moderator_id=2001,
+    content="Pattern of suspicious activity observed in the report.",
+    created_at=CREATED_AT,
+    **overrides,
+):
+    values = {
+        "report_id": report_id,
+        "moderator_id": moderator_id,
+        "content": content,
+        "created_at": created_at,
+    }
+    if note_id is not None:
+        values["id"] = note_id
+    values.update(overrides)
+    return InvestigationNote(**values)
+
+
+def report_evidence(
+    evidence_id=None,
+    report_id=5001,
+    submitted_by_moderator_id=2001,
+    evidence_type="url",
+    reference="https://example.invalid/evidence/123",
+    description="Reference to a fictional evidence resource.",
+    created_at=CREATED_AT,
+    **overrides,
+):
+    values = {
+        "report_id": report_id,
+        "submitted_by_moderator_id": submitted_by_moderator_id,
+        "evidence_type": evidence_type,
+        "reference": reference,
+        "description": description,
+        "created_at": created_at,
+    }
+    if evidence_id is not None:
+        values["id"] = evidence_id
+    values.update(overrides)
+    return ReportEvidence(**values)
+
+
+def investigation_case(
+    case_id=None,
+    title="Coordinated suspicious account activity",
+    description="Investigation into related fictional reports.",
+    status="open",
+    priority="normal",
+    assigned_moderator_id=None,
+    created_by_moderator_id=2001,
+    created_at=CREATED_AT,
+    updated_at=CREATED_AT,
+    **overrides,
+):
+    values = {
+        "title": title,
+        "description": description,
+        "status": status,
+        "priority": priority,
+        "assigned_moderator_id": assigned_moderator_id,
+        "created_by_moderator_id": created_by_moderator_id,
+        "created_at": created_at,
+        "updated_at": updated_at,
+    }
+    if case_id is not None:
+        values["id"] = case_id
+    values.update(overrides)
+    return InvestigationCase(**values)
+
+
+def case_report(
+    case_report_id=None,
+    case_id=6001,
+    report_id=5001,
+    added_by_moderator_id=2001,
+    added_at=CREATED_AT,
+    **overrides,
+):
+    values = {
+        "case_id": case_id,
+        "report_id": report_id,
+        "added_by_moderator_id": added_by_moderator_id,
+        "added_at": added_at,
+    }
+    if case_report_id is not None:
+        values["id"] = case_report_id
+    values.update(overrides)
+    return CaseReport(**values)
+
+
+def case_event(
+    event_id=None,
+    case_id=6001,
+    moderator_id=2001,
+    event_type="status_changed",
+    details="default",
+    created_at=CREATED_AT,
+    **overrides,
+):
+    values = {
+        "case_id": case_id,
+        "moderator_id": moderator_id,
+        "event_type": event_type,
+        "details": (
+            {"previous_status": "open", "new_status": "investigating"}
+            if details == "default"
+            else details
+        ),
+        "created_at": created_at,
+    }
+    if event_id is not None:
+        values["id"] = event_id
+    values.update(overrides)
+    return CaseEvent(**values)
 
 
 def add_base_records(session):

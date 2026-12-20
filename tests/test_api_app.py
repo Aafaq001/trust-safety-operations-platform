@@ -79,6 +79,11 @@ class ApplicationDatabaseLifecycleTests(unittest.TestCase):
         "moderator_credentials",
         "reports",
         "moderation_actions",
+        "investigation_notes",
+        "report_evidence",
+        "investigation_cases",
+        "case_reports",
+        "case_events",
     }
 
     def setUp(self):
@@ -200,12 +205,7 @@ class ApplicationDatabaseLifecycleTests(unittest.TestCase):
             set(inspect(engine).get_table_names()), self.EXPECTED_TABLES
         )
         with app.state.session_factory() as session:
-            for table in (
-                "users",
-                "moderators",
-                "reports",
-                "moderation_actions",
-            ):
+            for table in sorted(self.EXPECTED_TABLES):
                 count = session.execute(
                     text(f"SELECT COUNT(*) FROM {table}")
                 ).scalar()

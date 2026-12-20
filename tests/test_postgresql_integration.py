@@ -69,13 +69,18 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 ALEMBIC_INI = REPO_ROOT / "alembic.ini"
 TEST_POSTGRESQL_URL_ENV = "TRUST_SAFETY_TEST_POSTGRESQL_URL"
 POSTGRESQL_URL_PREFIX = "postgresql+psycopg://"
-INITIAL_REVISION = "0001_initial_schema"
+HEAD_REVISION = "0002_investigation_case_schema"
 EXPECTED_TABLES = {
     "users",
     "moderators",
     "moderator_credentials",
     "reports",
     "moderation_actions",
+    "investigation_notes",
+    "report_evidence",
+    "investigation_cases",
+    "case_reports",
+    "case_events",
 }
 BAN_REASON = "Coordinated abuse confirmed across multiple live rooms."
 
@@ -353,15 +358,15 @@ class LivePostgreSQLAlembicMigrationTests(LivePostgreSQLTestCase):
         self.assertEqual(
             self.table_names(), EXPECTED_TABLES | {"alembic_version"}
         )
-        self.assertEqual(self.alembic_version_rows(), [INITIAL_REVISION])
+        self.assertEqual(self.alembic_version_rows(), [HEAD_REVISION])
 
-    def test_alembic_current_reports_initial_revision(self):
+    def test_alembic_current_reports_head_revision(self):
         result = self.run_alembic("upgrade", "head")
         self.assert_alembic_ok(result, "upgrade", "head")
 
         result = self.run_alembic("current")
         self.assert_alembic_ok(result, "current")
-        self.assertIn(INITIAL_REVISION, result.stdout)
+        self.assertIn(HEAD_REVISION, result.stdout)
         self.assertIn("(head)", result.stdout)
 
     def test_alembic_check_reports_no_schema_drift(self):
@@ -379,7 +384,7 @@ class LivePostgreSQLAlembicMigrationTests(LivePostgreSQLTestCase):
         self.assertEqual(
             self.table_names(), EXPECTED_TABLES | {"alembic_version"}
         )
-        self.assertEqual(self.alembic_version_rows(), [INITIAL_REVISION])
+        self.assertEqual(self.alembic_version_rows(), [HEAD_REVISION])
 
         result = self.run_alembic("downgrade", "base")
         self.assert_alembic_ok(result, "downgrade", "base")
@@ -396,7 +401,7 @@ class LivePostgreSQLAlembicMigrationTests(LivePostgreSQLTestCase):
         self.assertEqual(
             self.table_names(), EXPECTED_TABLES | {"alembic_version"}
         )
-        self.assertEqual(self.alembic_version_rows(), [INITIAL_REVISION])
+        self.assertEqual(self.alembic_version_rows(), [HEAD_REVISION])
 
 
 def moderator_credential(moderator_id=2001, **overrides):
@@ -440,7 +445,9 @@ class LivePostgreSQLSchemaTestCase(LivePostgreSQLTestCase):
         with cls.engine.begin() as connection:
             connection.execute(
                 text(
-                    "TRUNCATE TABLE moderation_actions, reports, "
+                    "TRUNCATE TABLE case_events, case_reports, "
+                    "report_evidence, investigation_notes, "
+                    "investigation_cases, moderation_actions, reports, "
                     "moderator_credentials, moderators, users "
                     "RESTART IDENTITY CASCADE"
                 )

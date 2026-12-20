@@ -54,6 +54,11 @@ class DatabaseSetupTests(unittest.TestCase):
                 "moderator_credentials",
                 "reports",
                 "moderation_actions",
+                "investigation_notes",
+                "report_evidence",
+                "investigation_cases",
+                "case_reports",
+                "case_events",
             },
         )
 
