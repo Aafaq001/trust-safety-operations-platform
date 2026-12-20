@@ -38,6 +38,7 @@ In use:
 
 - Python
 - SQLAlchemy 2.x (SQLite for local development and tests; PostgreSQL as runtime database)
+- Alembic (schema migrations)
 - `psycopg[binary]` (PostgreSQL driver)
 - FastAPI
 - Uvicorn
@@ -48,7 +49,6 @@ In use:
 
 Planned (not implemented yet):
 
-- Alembic schema migrations
 - React
 - TypeScript
 - Docker
@@ -72,7 +72,9 @@ trust-safety-operations-platform/
 │       ├── repositories/  Database access for users, moderators, credentials, reports, actions
 │       ├── seed_importer.py  One-time JSON seed import into the database
 │       └── services/    Assignment, decision, action-history and workflow rules
+├── migrations/          Alembic environment and versioned schema revisions
 ├── tests/               Automated tests
+├── alembic.ini          Alembic config (database URL comes from env var)
 ├── .env.example         Required environment-variable names (no real secrets)
 ├── .gitignore
 ├── README.md
@@ -91,10 +93,10 @@ python -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-`requirements.txt` installs SQLAlchemy, the `psycopg[binary]` PostgreSQL
-driver, FastAPI, Uvicorn with the standard extras, `httpx2` for Starlette's
-test client, `pwdlib[argon2]` for Argon2id password hashing, and PyJWT for
-signing access tokens.
+`requirements.txt` installs SQLAlchemy, Alembic for schema migrations, the
+`psycopg[binary]` PostgreSQL driver, FastAPI, Uvicorn with the standard
+extras, `httpx2` for Starlette's test client, `pwdlib[argon2]` for Argon2id
+password hashing, and PyJWT for signing access tokens.
 
 ## Running the API
 
@@ -451,12 +453,54 @@ session factory, that engine stays owned by the caller and the application
 never disposes of it. Application startup never creates tables or imports
 seed data.
 
-Initialize a local SQLite database (creates the five tables):
+### Schema migrations (Alembic)
+
+Schema changes are versioned in `migrations/` and applied with Alembic.
+`alembic.ini` stores no database URL: `migrations/env.py` reads the same
+`TRUST_SAFETY_DATABASE_URL` configuration (defaulting to the local SQLite
+file) through `get_database_url()`, so the API and migrations target the same
+database and no credentials are committed.
+
+The initial revision `0001_initial_schema` creates the five tables with the
+same columns, unique constraints, foreign keys and CHECK constraints as the
+ORM models. From the repository root with the virtual environment active:
+
+```powershell
+# Apply all pending migrations
+python -m alembic upgrade head
+
+# Show the revision currently applied to the configured database
+python -m alembic current
+
+# Roll back the most recent migration
+python -m alembic downgrade -1
+
+# Create a new revision after changing models (review the generated file)
+python -m alembic revision --autogenerate -m "describe the change"
+```
+
+The application never runs migrations automatically at startup; applying
+migrations is an explicit development or deployment step. Once the virtual
+environment is active, `alembic upgrade head` is equivalent to
+`python -m alembic upgrade head`. Running migrations against PostgreSQL
+requires a reachable PostgreSQL server and `TRUST_SAFETY_DATABASE_URL` set to
+a `postgresql+psycopg://...` URL.
+
+The automated tests continue to build temporary SQLite databases with
+`create_tables()` so the existing test workflow stays fast. A separate
+migration test module applies the real Alembic revisions to temporary SQLite
+databases and checks that the migrated schema matches the models.
+
+For a quick local SQLite setup you can still create the five tables directly
+with `create_tables()` (this does not record an Alembic revision):
 
 ```powershell
 $env:PYTHONPATH = "src"
 python -c "from trust_safety.db.config import get_database_url; from trust_safety.db.database import make_engine, create_tables; create_tables(make_engine(get_database_url()))"
 ```
+
+For a versioned schema that Alembic tracks, run `python -m alembic upgrade head`
+instead.
 
 **Database-backed services are implemented.** The assignment, decision and
 action-history services read and write rows through the repository layer; the
@@ -479,6 +523,7 @@ Run the database tests:
 ```powershell
 python -m unittest discover -s tests -p "test_database.py" -v
 python -m unittest discover -s tests -p "test_db_config.py" -v
+python -m unittest discover -s tests -p "test_migrations.py" -v
 python -m unittest discover -s tests -p "test_models.py" -v
 ```
 
@@ -856,14 +901,23 @@ Screenshots will be added when the frontend is available.
 
 ## Project Status
 
+Sprint 5, Part 2 (Alembic schema migrations): versioned schema management in
+`migrations/` with the initial revision `0001_initial_schema` creating all
+five tables and their constraints. `alembic.ini` contains no credentials and
+the migration environment resolves the database through the same
+`TRUST_SAFETY_DATABASE_URL` configuration as the API. Upgrade, downgrade,
+repeat-upgrade, autogenerate drift check and CLI behavior are covered by
+tests on temporary SQLite databases. The existing SQLite test workflow and
+the explicit (non-automatic) startup behavior are unchanged. Migrations have
+not yet been run against a live PostgreSQL server (later sprint parts).
+
 Sprint 5, Part 1 (PostgreSQL readiness): environment-driven database URL
 configuration (`TRUST_SAFETY_DATABASE_URL`, defaulting to the local SQLite
 file), `psycopg[binary]` PostgreSQL driver support, and application-owned
 engine disposal during shutdown. SQLite remains the default local and test
 database; a PostgreSQL URL selects the `postgresql` dialect with the
-`psycopg` driver without requiring a live server yet. Alembic schema
-migrations and verification against a live PostgreSQL server are not
-implemented yet (later sprint parts).
+`psycopg` driver without requiring a live server yet. Verification against a
+live PostgreSQL server is not implemented yet (later sprint parts).
 
 Sprint 4, Part 4 (Checkpoints 1–4 complete): API hardening, authentication and
 authorization. The repository contains the project structure, product
