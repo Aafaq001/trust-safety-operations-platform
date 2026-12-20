@@ -448,9 +448,8 @@ class LivePostgreSQLSchemaTestCase(LivePostgreSQLTestCase):
 
     def setUp(self):
         self.truncate_tables()
-
-    def tearDown(self):
-        self.truncate_tables()
+        # Cleanups run last-in-first-out, so this runs after sessions are closed.
+        self.addCleanup(self.truncate_tables)
 
     def open_session(self):
         session = self.Session()
