@@ -15,6 +15,7 @@ never fall back to SQLite.
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -23,7 +24,9 @@ from urllib.parse import unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from sqlalchemy import text  # noqa: E402
+from alembic import command  # noqa: E402
+from alembic.config import Config  # noqa: E402
+from sqlalchemy import inspect, text  # noqa: E402
 from sqlalchemy.engine import make_url  # noqa: E402
 
 from trust_safety.db.config import DATABASE_URL_ENV, get_database_url  # noqa: E402
@@ -256,6 +259,111 @@ class PostgreSQLTestConfigurationTests(unittest.TestCase):
             self.assertEqual(engine.dialect.name, "postgresql")
             self.assertEqual(engine.dialect.driver, "psycopg")
             self.assertNotEqual(engine.dialect.name, "sqlite")
+
+
+class LivePostgreSQLAlembicMigrationTests(LivePostgreSQLTestCase):
+    def setUp(self):
+        self.engine = self.fresh_engine()
+
+    def run_alembic(self, *args):
+        environment = os.environ.copy()
+        environment.pop("PYTHONPATH", None)
+        environment[DATABASE_URL_ENV] = self.database_url
+        return subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "alembic",
+                "-c",
+                str(ALEMBIC_INI),
+                *args,
+            ],
+            cwd=REPO_ROOT,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def assert_alembic_ok(self, result, *args):
+        if result.returncode != 0:
+            output = scrub_database_url(
+                (result.stdout or "") + "\n" + (result.stderr or ""),
+                self.database_url,
+            )
+            self.fail(
+                f"alembic {' '.join(args)} exited with {result.returncode}:\n"
+                f"{output}"
+            )
+
+    def table_names(self):
+        return set(inspect(self.engine).get_table_names())
+
+    def alembic_version_rows(self):
+        if "alembic_version" not in self.table_names():
+            return []
+        with self.engine.connect() as connection:
+            return list(
+                connection.execute(
+                    text("SELECT version_num FROM alembic_version")
+                ).scalars()
+            )
+
+    def test_alembic_upgrade_head_creates_all_expected_tables(self):
+        result = self.run_alembic("downgrade", "base")
+        self.assert_alembic_ok(result, "downgrade", "base")
+        self.assertEqual(self.table_names() & EXPECTED_TABLES, set())
+
+        result = self.run_alembic("upgrade", "head")
+        self.assert_alembic_ok(result, "upgrade", "head")
+
+        self.assertEqual(
+            self.table_names(), EXPECTED_TABLES | {"alembic_version"}
+        )
+        self.assertEqual(self.alembic_version_rows(), [INITIAL_REVISION])
+
+    def test_alembic_current_reports_initial_revision(self):
+        result = self.run_alembic("upgrade", "head")
+        self.assert_alembic_ok(result, "upgrade", "head")
+
+        result = self.run_alembic("current")
+        self.assert_alembic_ok(result, "current")
+        self.assertIn(INITIAL_REVISION, result.stdout)
+        self.assertIn("(head)", result.stdout)
+
+    def test_alembic_check_reports_no_schema_drift(self):
+        result = self.run_alembic("upgrade", "head")
+        self.assert_alembic_ok(result, "upgrade", "head")
+
+        result = self.run_alembic("check")
+        self.assert_alembic_ok(result, "check")
+        self.assertIn("No new upgrade operations detected", result.stdout)
+
+    def test_alembic_upgrade_is_repeatable_and_downgrade_upgrade_works(self):
+        for _ in range(2):
+            result = self.run_alembic("upgrade", "head")
+            self.assert_alembic_ok(result, "upgrade", "head")
+        self.assertEqual(
+            self.table_names(), EXPECTED_TABLES | {"alembic_version"}
+        )
+        self.assertEqual(self.alembic_version_rows(), [INITIAL_REVISION])
+
+        result = self.run_alembic("downgrade", "base")
+        self.assert_alembic_ok(result, "downgrade", "base")
+        remaining_tables = self.table_names()
+        self.assertTrue(
+            remaining_tables <= {"alembic_version"},
+            "Application tables remain after downgrade base: "
+            f"{sorted(remaining_tables - {'alembic_version'})}",
+        )
+        self.assertEqual(self.alembic_version_rows(), [])
+
+        result = self.run_alembic("upgrade", "head")
+        self.assert_alembic_ok(result, "upgrade", "head")
+        self.assertEqual(
+            self.table_names(), EXPECTED_TABLES | {"alembic_version"}
+        )
+        self.assertEqual(self.alembic_version_rows(), [INITIAL_REVISION])
 
 
 if __name__ == "__main__":
