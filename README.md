@@ -352,15 +352,17 @@ access:
 | `decision_service` | `make_decision(session, report_id, moderator_id, decision, reason)` | Set warning, suspension, ban or dismissal on an assigned report |
 | `action_history_service` | `record_moderation_action(...)`, `get_actions_for_user(session, user_id)` | Append audit records and read a user's history, oldest first |
 | `workflow_service` | `process_report(session, report_id, moderator_id, decision, reason)` | Run assignment, decision and audit recording in one transaction |
+| `case_management_service` | `create_case`, `add_report_to_case`, `assign_case`, `unassign_case`, `update_case_status`, `update_case_priority`, `get_case`, `get_cases`, `get_case_events` | Create and manage investigation cases with append-only case events |
 
 Each function takes a caller-supplied SQLAlchemy `Session`. The three
-lower-level services read and write through the repositories, call `flush()`
-so violations surface immediately, and never `commit()` or close the session —
-the caller decides whether to commit or roll back. `workflow_service.process_report`
-is the deliberate exception: it owns its transaction with `session.begin()` and
-commits or rolls it back, while session creation and closing still belong to
-the caller. A rejected call writes nothing. The JSON seed files are only an
-import source; they are never modified by services.
+lower-level services and `case_management_service` read and write through the
+repositories, call `flush()` so violations surface immediately, and never
+`commit()`, `rollback()` or close the session — the caller decides whether to
+commit or roll back. `workflow_service.process_report` is the deliberate
+exception: it owns its transaction with `session.begin()` and commits or rolls
+it back, while session creation and closing still belong to the caller. A
+rejected call writes nothing. The JSON seed files are only an import source;
+they are never modified by services.
 
 ### Transactional workflow
 
@@ -401,6 +403,40 @@ rather than silently committing or rolling it back.
 The workflow does not implement concurrency control: atomicity prevents
 partial writes, but it does not stop two moderators from racing to assign the
 same report.
+
+### Case management services
+
+`case_management_service` implements the Sprint 6 Part 3 case-management
+rules on the existing investigation schema. It never commits, rolls back or
+closes the caller's session; every successful mutation records a matching
+append-only `CaseEvent` in that same transaction, and rejected or no-op
+operations record none.
+
+- **Lifecycle:** `open → investigating`; `investigating → pending_review` or
+  `resolved`; `pending_review → investigating` or `resolved`; `resolved →
+  investigating` or `closed`; `closed → investigating`. Same-status requests
+  are no-ops. A case needs at least one associated report before it can be
+  resolved or closed; reopening a resolved or closed case moves it to
+  `investigating`.
+- **Reports:** creating a case does not associate a report automatically.
+  Adding a report checks that the report exists and belongs to no other case,
+  records a `report_added` event, and does not change case or report status.
+  Reports cannot be removed or transferred.
+- **Assignment:** active regular moderators may assign unassigned cases to
+  themselves and unassign their own cases, but cannot assign to another
+  moderator or take over/reassign another moderator's case. Senior moderators
+  and administrators may assign, unassign, reassign or take over across active
+  moderators. Inactive actors and inactive targets are rejected; assigning to
+  the current assignee and unassigning an unassigned case are no-ops.
+- **Events:** case history is read oldest-first and exposes no update or delete
+  functions. Assignment changes use the existing schema-approved event types
+  `case_assigned` and `case_unassigned` with
+  `previous_assigned_moderator_id`/`assigned_moderator_id` details; a combined
+  `assignment_changed` type is not permitted by the existing database CHECK
+  constraint.
+- **Scope:** no case status or priority change alters report statuses, creates
+  moderation actions or bans users. FastAPI routes and client-facing schemas
+  remain outside Part 3.
 
 ## Database
 
@@ -550,10 +586,13 @@ the services.
 | `report_repository` | `create_report`, `get_report_by_id`, `list_reports`, `get_reports_for_user`, `get_reports_by_status` |
 | `moderation_action_repository` | `create_moderation_action`, `get_action_by_id`, `get_actions_for_user`, `list_actions` |
 | `credential_repository` | `create_credential`, `get_credential_by_moderator_id` |
+| `investigation_case_repository` | `create_case`, `get_case_by_id`, `get_cases`, `update_case` |
+| `case_report_repository` | `create_case_report`, `get_case_report_by_report_id`, `get_reports_for_case` |
+| `case_event_repository` | `create_case_event`, `get_events_for_case` |
 
 Username lookups are case-sensitive. `list_moderators` includes inactive
-moderators; choosing who may act is a service rule. The action repository has
-no update or delete functions.
+moderators; choosing who may act is a service rule. The action repository and
+case event repository have no update or delete functions.
 
 ### Importing the seed data
 
@@ -847,6 +886,20 @@ and missing-secret 500). The integration suites run against a temporary SQLite
 database seeded through the real importer and never touch the local
 `trust_safety.db`.
 
+The investigation and case-management suites live in
+`tests/test_case_management_service.py`,
+`tests/test_investigation_case_repository.py`,
+`tests/test_case_report_repository.py`,
+`tests/test_case_event_repository.py`,
+`tests/test_investigation_note_repository.py`,
+`tests/test_investigation_note_service.py`,
+`tests/test_report_evidence_repository.py`,
+`tests/test_report_evidence_service.py` and
+`tests/test_investigation_schema.py`. The opt-in live PostgreSQL suites in
+`tests/test_postgresql_integration.py` also cover case lifecycle events,
+unique report-to-case association, foreign keys, JSON details, UTC timestamps
+and atomic rollback when `TRUST_SAFETY_TEST_POSTGRESQL_URL` is set.
+
 ## Manual security verification
 
 These are the results of following the setup in
@@ -908,6 +961,18 @@ separately in `tests/test_workflow_service.py`.
 Screenshots will be added when the frontend is available.
 
 ## Project Status
+
+Sprint 6, Part 3 (Case Management Services): database-backed case-management
+service layer in `src/trust_safety/services/case_management_service.py` with
+repositories for investigation cases, case-report associations and append-only
+case events. Implements case creation, report association, assignment and
+unassignment permissions, explicit status transitions, priority changes,
+deterministic reads and immutable `CaseEvent` recording for each successful
+mutation. Uses the approved Part 1 schema without migration changes;
+assignment changes use the existing `case_assigned` and `case_unassigned`
+event types. Covered by SQLite repository and service tests, with opt-in live
+PostgreSQL integration tests added for these operations. FastAPI routes and
+client-facing schemas are not part of Part 3.
 
 Sprint 5, Part 3 (Live PostgreSQL integration and verification): opt-in live
 PostgreSQL integration tests in `tests/test_postgresql_integration.py` cover

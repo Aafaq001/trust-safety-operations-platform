@@ -243,7 +243,10 @@ A container for one or more related reports. A case is not itself a moderation d
 - `status` and `priority` must be one of their allowed values, enforced by database CHECK constraints; both columns are `NOT NULL` with database defaults `open` and `normal`.
 - `assigned_moderator_id` and `created_by_moderator_id` must reference existing moderators when present/required. The database does not check whether a moderator is active; that is a service rule for later parts.
 - Index `ix_investigation_cases_assigned_moderator_id` on `assigned_moderator_id` supports queries for cases assigned to a particular moderator.
-- Future case-management services (Sprint 6 Parts 3–5) will enforce the explicit status-transition matrix, require at least one associated report before a case can be `resolved` or `closed`, reject assignment to inactive moderators, treat same-status/same-priority requests as conflicts, and record each mutation with a matching case event in the same transaction. Closing a case will not change report statuses, create moderation actions or ban users.
+- `case_management_service` (Sprint 6 Part 3) enforces the explicit status-transition matrix: `open → investigating`; `investigating → pending_review | resolved`; `pending_review → investigating | resolved`; `resolved → investigating | closed`; `closed → investigating`. Same-status and same-priority requests, repeated assignment to the current assignee, and unassignment of an unassigned case are no-ops that record no event.
+- A case must have at least one associated report before it can be `resolved` or `closed`; this is enforced by `case_management_service`, not a database trigger. Reopening a `resolved` or `closed` case moves it to `investigating`.
+- Active regular moderators, senior moderators and administrators may create cases and change status or priority. A regular moderator may assign an unassigned case to themselves and unassign their own case, but cannot assign a case to another moderator or take over/reassign another moderator's case. Senior moderators and administrators may assign, unassign, reassign or take over across active moderators. Inactive actors are rejected; inactive target moderators are rejected.
+- Every successful case mutation records a matching `case_event` in the same transaction; rejected operations create no event. Closing a case does not change report statuses, create moderation actions or ban users.
 
 ---
 
@@ -261,9 +264,9 @@ Associations between investigation cases and reports. A case may contain multipl
 
 **Constraints and indexes:**
 - `case_id`, `report_id` and `added_by_moderator_id` must reference existing records.
-- Named unique constraint `uq_case_reports_report_id` on `report_id`: a report may belong to at most one case, and the same report cannot be added to a case twice. The unique constraint is the database-level protection against concurrent duplicate associations; future services must translate integrity violations into a conflict response rather than relying only on an existence check.
+- Named unique constraint `uq_case_reports_report_id` on `report_id`: a report may belong to at most one case, and the same report cannot be added to a case twice. `case_management_service` checks for an existing association first and raises `CaseReportAlreadyLinkedError` or `ReportAlreadyInAnotherCaseError`; the unique constraint remains the database-level protection, and a concurrent integrity violation is allowed to propagate so the caller rolls back the transaction.
 - Index `ix_case_reports_case_id` on `case_id` supports listing reports in a case; report lookup is served by the unique constraint index on `report_id`.
-- A case must have at least one associated report before it can be resolved or closed; this is a service rule for later parts, not a database trigger.
+- A case must have at least one associated report before it can be resolved or closed; `case_management_service` enforces this rule. Adding a report does not change case status or report status, and closed cases may still receive reports.
 - Removing reports from cases and transferring reports between cases are out of scope for Sprint 6.
 
 ---
@@ -285,22 +288,22 @@ An immutable record of a case-management operation: who did what to which case, 
 
 | Event type | Details object |
 |---|---|
-| `case_created` | `{"initial_report_id": 5001 \| null, "priority": "normal"}` |
+| `case_created` | `{"title": "Coordinated suspicious account activity", "status": "open", "priority": "normal"}` |
 | `report_added` | `{"report_id": 5001}` |
-| `case_assigned` | `{"previous_moderator_id": null, "new_moderator_id": 2002}` |
-| `case_unassigned` | `{"previous_moderator_id": 2002, "new_moderator_id": null}` |
+| `case_assigned` | `{"previous_assigned_moderator_id": null, "assigned_moderator_id": 2002}` |
+| `case_unassigned` | `{"previous_assigned_moderator_id": 2002, "assigned_moderator_id": null}` |
 | `status_changed` | `{"previous_status": "open", "new_status": "investigating"}` |
 | `priority_changed` | `{"previous_priority": "normal", "new_priority": "critical"}` |
 
-When a case is created with an initial report, the future service will record a separate `case_created` event and `report_added` event, because creation and report association are distinct operations. `case_created.details.initial_report_id` is `null` when no initial report is supplied.
+Creating a case never automatically associates a report; report association is a separate operation that records a `report_added` event. Assignment changes use the existing schema-approved event types `case_assigned` and `case_unassigned` with the `previous_assigned_moderator_id` and `assigned_moderator_id` detail keys; the database CHECK constraint does not permit a combined `assignment_changed` event type, so none is emitted or accepted.
 
 **Constraints and audit rules:**
 - `case_id` and `moderator_id` must reference existing records.
 - `event_type` must be one of the allowed values, enforced by a database CHECK constraint.
 - `details` is required and stored with portable SQLAlchemy `JSON` (`JSON` on PostgreSQL, JSON-backed text on SQLite). The type uses `none_as_null=True`, so a Python `None` is bound as SQL `NULL` and rejected by the `NOT NULL` constraint; an empty object is distinct from SQL `NULL`.
-- Event details must be a JSON object, not a scalar or array, and must follow the per-type schema above. The database JSON type does not guarantee object shape on both supported databases, so object/key validation is a service-layer rule to be implemented with the case services.
-- Events are append-only in the application layer: no endpoint or service method may update or delete an event, and no client-supplied actor ID is accepted once services/API exist. The schema does not provide database-level immutability; privileged database operators can still modify or delete rows directly.
-- Future case-management services must create the corresponding event for every case mutation and commit the event and mutation in one transaction; if event creation fails, the mutation must roll back. The event's actor identity will come from the authenticated request.
+- Event details must be a JSON object, not a scalar or array, and must follow the per-type schema above. The database JSON type does not guarantee object shape on both supported databases, so `case_management_service` constructs every details object itself and validates its shape.
+- Events are append-only in the application layer: no endpoint or service method may update or delete an event, and no client-supplied actor ID is accepted once the API exists. The schema does not provide database-level immutability; privileged database operators can still modify or delete rows directly.
+- `case_management_service` creates the corresponding event for every successful case mutation in the same caller-owned transaction; no-op operations and rejected requests create no event. If event creation fails, the caller rolls back and the mutation is undone. The event's actor identity comes from the explicit actor moderator ID passed to the service, which Part 4 will derive from the authenticated request.
 - Notes and evidence have their own records and timestamps; their full content is not duplicated in case events.
 - Index `ix_case_events_case_id_created_at_id` on `(case_id, created_at, id)` supports deterministic chronological history queries.
 
@@ -361,5 +364,5 @@ These rules remain enforced by application services, because they depend on work
 - Report transitions: only `pending` reports can be assigned, only the assigned moderator can decide, only `under_review` reports accept a decision.
 - Action history is append-only: the service offers no update or delete operations.
 - Investigation notes and evidence references are append-only through the planned services/API (no edit or delete operations) and must not be visible through public or unauthenticated endpoints.
-- Case management (Sprint 6 Parts 3–5): only active moderators may be assigned, explicit status transitions only, a case cannot be resolved or closed without at least one associated report, duplicate associations and invalid transitions are conflicts, and no report removal or transfer is supported.
-- Case audit history: every case-management mutation creates the matching `case_event` in the same transaction using the authenticated actor; if event creation fails, the mutation rolls back. No endpoint updates or deletes case events.
+- Case management (Sprint 6 Part 3, `case_management_service`): only active moderators may act or be assigned; explicit status transitions only; same-status/same-priority, repeated assignment and repeated unassignment are no-ops; a case cannot be resolved or closed without at least one associated report; duplicate report associations and invalid transitions are rejected; regular moderators cannot assign to another moderator or take over/reassign another's case, while senior moderators and administrators can; no report removal or transfer is supported.
+- Case audit history: every successful case-management mutation creates the matching `case_event` in the same caller-owned transaction using the explicit actor moderator ID; rejected and no-op operations create none. Services never commit, roll back or close the caller's session, so if event creation fails the caller rolls back the mutation and event together. No service or endpoint updates or deletes case events.
