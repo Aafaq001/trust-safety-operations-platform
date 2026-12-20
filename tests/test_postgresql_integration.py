@@ -33,6 +33,8 @@ from sqlalchemy.exc import IntegrityError, StatementError  # noqa: E402
 
 from repository_support import (  # noqa: E402
     CREATED_AT,
+    case_event,
+    case_report,
     moderation_action,
     moderator,
     report,
@@ -45,6 +47,9 @@ from trust_safety.db.database import (  # noqa: E402
     make_session_factory,
 )
 from trust_safety.db.models import (  # noqa: E402
+    CaseEvent,
+    CaseReport,
+    InvestigationCase,
     Moderator,
     ModeratorCredential,
     ModerationAction,
@@ -62,7 +67,23 @@ from trust_safety.seed_importer import (  # noqa: E402
     SeedImportError,
     import_seed_data,
 )
-from trust_safety.services import workflow_service  # noqa: E402
+from trust_safety.services import (  # noqa: E402
+    case_management_service,
+    workflow_service,
+)
+from trust_safety.services.case_management_service import (  # noqa: E402
+    CaseReportAlreadyLinkedError,
+    ReportAlreadyInAnotherCaseError,
+    add_report_to_case,
+    assign_case,
+    create_case,
+    get_case,
+    get_case_events,
+    get_cases,
+    unassign_case,
+    update_case_priority,
+    update_case_status,
+)
 from trust_safety.services.workflow_service import process_report  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -873,6 +894,350 @@ class LivePostgreSQLModerationWorkflowTests(LivePostgreSQLSchemaTestCase):
                     "reports": 16,
                     "moderation_actions": 0,
                 },
+            )
+
+
+class LivePostgreSQLCaseManagementTests(LivePostgreSQLSchemaTestCase):
+    def seed_case_fixture(self):
+        with self.Session() as session:
+            session.add_all(
+                [
+                    user(1001, "user_alpha"),
+                    user(1002, "user_beta"),
+                    moderator(2001, "mod_sarah"),
+                    moderator(2002, "mod_kevin"),
+                    moderator(
+                        2003,
+                        "mod_daniel",
+                        role="senior_moderator",
+                    ),
+                    moderator(2004, "mod_omar", is_active=False),
+                    moderator(
+                        2005, "mod_priya", role="administrator"
+                    ),
+                ]
+            )
+            session.flush()
+            session.add_all(
+                [
+                    report(5001),
+                    report(5002, status="under_review"),
+                    report(5003, status="resolved"),
+                ]
+            )
+            session.commit()
+
+    def assert_db_rejected(self, instance):
+        with self.Session() as session:
+            session.add(instance)
+            with self.assertRaises(IntegrityError):
+                session.commit()
+            session.rollback()
+            self.assertEqual(
+                session.execute(text("SELECT 1")).scalar_one(), 1
+            )
+
+    def test_case_lifecycle_persists_events_json_and_utc_timestamps(self):
+        self.seed_case_fixture()
+        title = "Cross-database case"
+        with self.Session() as session:
+            case = create_case(
+                session,
+                2001,
+                title,
+                description="PostgreSQL lifecycle verification.",
+                priority="high",
+            )
+            add_report_to_case(session, case.id, 5001, 2001)
+            assign_case(session, case.id, 2003, 2002)
+            update_case_status(session, case.id, 2002, "investigating")
+            update_case_status(session, case.id, 2002, "pending_review")
+            update_case_priority(session, case.id, 2001, "critical")
+            unassign_case(session, case.id, 2005)
+            session.commit()
+            case_id = case.id
+
+        with self.Session() as fresh:
+            stored = get_case(fresh, case_id)
+            self.assertEqual(stored.title, title)
+            self.assertEqual(
+                stored.description, "PostgreSQL lifecycle verification."
+            )
+            self.assertEqual(stored.status, "pending_review")
+            self.assertEqual(stored.priority, "critical")
+            self.assertIsNone(stored.assigned_moderator_id)
+            self.assertEqual(stored.created_by_moderator_id, 2001)
+            for timestamp in (stored.created_at, stored.updated_at):
+                self.assertIsNotNone(timestamp.tzinfo)
+                self.assertEqual(
+                    timestamp.utcoffset().total_seconds(), 0
+                )
+            self.assertLessEqual(stored.created_at, stored.updated_at)
+            self.assertEqual(
+                [row.id for row in get_cases(fresh)], [case_id]
+            )
+
+            events = get_case_events(fresh, case_id)
+            self.assertEqual(
+                [event.event_type for event in events],
+                [
+                    "case_created",
+                    "report_added",
+                    "case_assigned",
+                    "status_changed",
+                    "status_changed",
+                    "priority_changed",
+                    "case_unassigned",
+                ],
+            )
+            self.assertEqual(
+                [event.moderator_id for event in events],
+                [2001, 2001, 2003, 2002, 2002, 2001, 2005],
+            )
+            self.assertEqual(
+                [event.details for event in events],
+                [
+                    {
+                        "title": title,
+                        "status": "open",
+                        "priority": "high",
+                    },
+                    {"report_id": 5001},
+                    {
+                        "previous_assigned_moderator_id": None,
+                        "assigned_moderator_id": 2002,
+                    },
+                    {
+                        "previous_status": "open",
+                        "new_status": "investigating",
+                    },
+                    {
+                        "previous_status": "investigating",
+                        "new_status": "pending_review",
+                    },
+                    {
+                        "previous_priority": "high",
+                        "new_priority": "critical",
+                    },
+                    {
+                        "previous_assigned_moderator_id": 2002,
+                        "assigned_moderator_id": None,
+                    },
+                ],
+            )
+            self.assertEqual(
+                [event.id for event in events],
+                sorted(event.id for event in events),
+            )
+            timestamps = [event.created_at for event in events]
+            self.assertEqual(timestamps, sorted(timestamps))
+            for event in events:
+                self.assertEqual(event.case_id, case_id)
+                self.assertIsInstance(event.details, dict)
+                self.assertIsNotNone(event.created_at.tzinfo)
+                self.assertEqual(
+                    event.created_at.utcoffset().total_seconds(), 0
+                )
+
+            associations = list(fresh.scalars(select(CaseReport)))
+            self.assertEqual(len(associations), 1)
+            self.assertEqual(associations[0].case_id, case_id)
+            self.assertEqual(associations[0].report_id, 5001)
+            stored_report = fresh.get(Report, 5001)
+            self.assertEqual(stored_report.status, "pending")
+            self.assertIsNone(stored_report.assigned_moderator_id)
+            self.assertEqual(
+                fresh.scalars(select(ModerationAction)).all(), []
+            )
+
+    def test_report_association_is_unique_across_cases(self):
+        self.seed_case_fixture()
+        with self.Session() as session:
+            first = create_case(session, 2001, "First case")
+            second = create_case(session, 2001, "Second case")
+            add_report_to_case(session, first.id, 5001, 2001)
+            session.commit()
+            first_id, second_id = first.id, second.id
+
+        with self.Session() as session:
+            with self.assertRaises(CaseReportAlreadyLinkedError):
+                add_report_to_case(session, first_id, 5001, 2001)
+            with self.assertRaises(ReportAlreadyInAnotherCaseError):
+                add_report_to_case(session, second_id, 5001, 2001)
+
+        self.assert_db_rejected(
+            case_report(case_id=second_id, report_id=5001)
+        )
+
+        with self.Session() as fresh:
+            associations = list(fresh.scalars(select(CaseReport)))
+            self.assertEqual(len(associations), 1)
+            self.assertEqual(associations[0].case_id, first_id)
+            self.assertEqual(associations[0].report_id, 5001)
+            self.assertEqual(
+                [
+                    event.event_type
+                    for event in get_case_events(fresh, first_id)
+                ],
+                ["case_created", "report_added"],
+            )
+            self.assertEqual(
+                [
+                    event.event_type
+                    for event in get_case_events(fresh, second_id)
+                ],
+                ["case_created"],
+            )
+
+    def test_case_tables_enforce_foreign_keys_and_event_type_check(self):
+        self.seed_case_fixture()
+        with self.Session() as session:
+            case = create_case(session, 2001, "Constraint case")
+            session.commit()
+            case_id = case.id
+
+        rejected_instances = (
+            (
+                "case_report missing case",
+                case_report(case_id=9999, report_id=5001),
+            ),
+            (
+                "case_report missing report",
+                case_report(case_id=case_id, report_id=9999),
+            ),
+            (
+                "case_report missing added_by moderator",
+                case_report(
+                    case_id=case_id,
+                    report_id=5002,
+                    added_by_moderator_id=9999,
+                ),
+            ),
+            (
+                "case_event missing case",
+                case_event(
+                    case_id=9999,
+                    moderator_id=2001,
+                    event_type="report_added",
+                    details={"report_id": 5001},
+                ),
+            ),
+            (
+                "case_event missing moderator",
+                case_event(
+                    case_id=case_id,
+                    moderator_id=9999,
+                    event_type="report_added",
+                    details={"report_id": 5001},
+                ),
+            ),
+            (
+                "case_event unsupported event type",
+                case_event(
+                    case_id=case_id,
+                    moderator_id=2001,
+                    event_type="assignment_changed",
+                    details={
+                        "previous_assigned_moderator_id": None,
+                        "assigned_moderator_id": 2001,
+                    },
+                ),
+            ),
+        )
+        for label, instance in rejected_instances:
+            with self.subTest(case=label):
+                self.assert_db_rejected(instance)
+
+        with self.Session() as fresh:
+            self.assertEqual(
+                fresh.scalars(select(CaseReport)).all(), []
+            )
+            self.assertEqual(
+                fresh.scalars(select(CaseEvent)).one().event_type,
+                "case_created",
+            )
+
+    def test_failed_event_or_unique_insert_rolls_back_atomically(self):
+        self.seed_case_fixture()
+        with self.Session() as session:
+            case = create_case(session, 2001, "Atomic case")
+            session.commit()
+            case_id = case.id
+            original_updated_at = case.updated_at
+
+        def failing_case_event(*args, **kwargs):
+            raise RuntimeError("Simulated case event failure")
+
+        with self.Session() as session:
+            with mock.patch.object(
+                case_management_service.case_event_repository,
+                "create_case_event",
+                side_effect=failing_case_event,
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError, "Simulated case event failure"
+                ):
+                    assign_case(session, case_id, 2001, 2001)
+            session.rollback()
+            with mock.patch.object(
+                case_management_service.case_event_repository,
+                "create_case_event",
+                side_effect=failing_case_event,
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError, "Simulated case event failure"
+                ):
+                    add_report_to_case(session, case_id, 5001, 2001)
+            session.rollback()
+
+        with self.Session() as fresh:
+            stored = fresh.get(InvestigationCase, case_id)
+            self.assertIsNone(stored.assigned_moderator_id)
+            self.assertEqual(stored.updated_at, original_updated_at)
+            self.assertEqual(fresh.scalars(select(CaseReport)).all(), [])
+            self.assertEqual(
+                [
+                    event.event_type
+                    for event in get_case_events(fresh, case_id)
+                ],
+                ["case_created"],
+            )
+
+        with self.Session() as session:
+            add_report_to_case(session, case_id, 5001, 2001)
+            session.commit()
+        with self.Session() as session:
+            second = create_case(session, 2001, "Second atomic case")
+            session.commit()
+            second_id = second.id
+        with self.Session() as session:
+            with mock.patch.object(
+                case_management_service.case_report_repository,
+                "get_case_report_by_report_id",
+                return_value=None,
+            ):
+                with self.assertRaises(IntegrityError):
+                    add_report_to_case(session, second_id, 5001, 2001)
+            session.rollback()
+
+        with self.Session() as fresh:
+            associations = list(fresh.scalars(select(CaseReport)))
+            self.assertEqual(len(associations), 1)
+            self.assertEqual(associations[0].case_id, case_id)
+            self.assertEqual(associations[0].report_id, 5001)
+            self.assertEqual(
+                [
+                    event.event_type
+                    for event in get_case_events(fresh, case_id)
+                ],
+                ["case_created", "report_added"],
+            )
+            self.assertEqual(
+                [
+                    event.event_type
+                    for event in get_case_events(fresh, second_id)
+                ],
+                ["case_created"],
             )
 
 
