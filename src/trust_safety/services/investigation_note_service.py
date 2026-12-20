@@ -82,7 +82,13 @@ def create_investigation_note(
 def get_notes_for_report(
     session: Session, report_id: int
 ) -> list[InvestigationNote]:
-    """Return one report's notes, oldest first, with ID as tie-breaker."""
+    """Return one report's notes, oldest first, with ID as tie-breaker.
+
+    Raises :class:`NoteReportNotFoundError` when the report does not exist.
+    """
+    report = report_repository.get_report_by_id(session, report_id)
+    if report is None:
+        raise NoteReportNotFoundError(f"Report {report_id} does not exist.")
     return investigation_note_repository.get_notes_for_report(session, report_id)
 
 

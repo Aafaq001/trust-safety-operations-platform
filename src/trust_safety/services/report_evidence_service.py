@@ -100,7 +100,15 @@ def create_report_evidence(
 def get_evidence_for_report(
     session: Session, report_id: int
 ) -> list[ReportEvidence]:
-    """Return one report's evidence, oldest first, with ID as tie-breaker."""
+    """Return one report's evidence, oldest first, with ID as tie-breaker.
+
+    Raises :class:`EvidenceReportNotFoundError` when the report does not exist.
+    """
+    report = report_repository.get_report_by_id(session, report_id)
+    if report is None:
+        raise EvidenceReportNotFoundError(
+            f"Report {report_id} does not exist."
+        )
     return report_evidence_repository.get_evidence_for_report(session, report_id)
 
 

@@ -133,8 +133,12 @@ class SuccessfulEvidenceCreationTests(ReportEvidenceTestCase):
         )
         self.assertEqual(get_evidence_for_report(self.session, 5001), [])
 
-    def test_service_returns_empty_list_for_unknown_report(self):
-        self.assertEqual(get_evidence_for_report(self.session, 9999), [])
+    def test_existing_report_without_evidence_returns_empty_list(self):
+        self.assertEqual(get_evidence_for_report(self.session, 5001), [])
+
+    def test_missing_report_raises_for_list_evidence(self):
+        with self.assertRaises(EvidenceReportNotFoundError):
+            get_evidence_for_report(self.session, 9999)
 
 
 class EvidenceValidationTests(ReportEvidenceTestCase):
