@@ -2,7 +2,9 @@
 
 This document defines the entities the platform stores, their fields, constraints and relationships.
 
-**Implementation status:** All four core entities and the moderator-credential table have SQLAlchemy ORM models in `src/trust_safety/db/models.py`, and the database enforces their structural constraints (types, enums, uniqueness, foreign keys, numeric ranges, self-report prevention). Seed users, moderators and reports are imported into the database through `src/trust_safety/seed_importer.py`, preserving IDs and relationships; there is no moderation-action seed file, so those rows are created through the action-history service. The assignment, decision and action-history services are database-backed and accept a caller-owned SQLAlchemy session; `workflow_service.process_report` composes them in a single transaction that commits all three changes or rolls them all back. Moderator credentials are never seeded: one Argon2 password hash per moderator is stored in `moderator_credentials` through the provisioning CLI (development setup; login is not implemented yet).
+**Implementation status:** All four core entities, the moderator-credential table and the five Sprint 6 investigation/case tables have SQLAlchemy ORM models in `src/trust_safety/db/models.py`, and the database enforces their structural constraints (types, enums, uniqueness, foreign keys, numeric ranges, self-report prevention, nonblank text checks and case defaults). Seed users, moderators and reports are imported into the database through `src/trust_safety/seed_importer.py`, preserving IDs and relationships; there is no moderation-action seed file, so those rows are created through the action-history service. The assignment, decision and action-history services are database-backed and accept a caller-owned SQLAlchemy session; `workflow_service.process_report` composes them in a single transaction that commits all three changes or rolls them all back. Moderator credentials are never seeded: one Argon2 password hash per moderator is stored in `moderator_credentials` through the provisioning CLI (development setup; login is not implemented yet).
+
+The Sprint 6 investigation and case-management schema (`investigation_notes`, `report_evidence`, `investigation_cases`, `case_reports`, `case_events`) is implemented in the ORM models and Alembic revision `0002_investigation_case_schema`, which follows the unchanged `0001_initial_schema` revision. Repositories, services, API endpoints, case workflow transitions and authorization for these new entities are not implemented yet; they belong to Sprint 6 Parts 2–6. Business rules described below as future service rules are therefore not yet enforced by application code. Append-only behavior for notes, evidence and case events will be enforced in the application layer when those interfaces are implemented; the database schema does not itself block `UPDATE` or `DELETE` statements.
 
 ## Relationships at a glance
 
@@ -14,9 +16,22 @@ Moderators 1 ─< Moderation actions
 Reports 1 ────< Moderation actions (optional link)
 Moderators 1 ─< Reports (assigned_moderator_id, optional)
 Moderators 1 ── 1 Moderator credential (optional until provisioned)
+
+Reports 1 ────< Investigation notes
+Moderators 1 ─< Investigation notes (moderator_id)
+Reports 1 ────< Report evidence
+Moderators 1 ─< Report evidence (submitted_by_moderator_id)
+Moderators 1 ─< Investigation cases (created_by_moderator_id)
+Moderators 1 ─< Investigation cases (assigned_moderator_id, optional)
+Investigation cases 1 ─< Case reports >─ 1 Reports
+Moderators 1 ─< Case reports (added_by_moderator_id)
+Investigation cases 1 ─< Case events
+Moderators 1 ─< Case events (moderator_id)
 ```
 
 A report always has exactly one reporter and one reported user; those two must be different people. A moderation action always has one affected user and one moderator who performed it, and may reference the report that justified it. A moderator has at most one credential row, created only by the provisioning CLI.
+
+An investigation note belongs to exactly one report and has one author moderator. A report-evidence record belongs to one report and records the moderator who submitted it. An investigation case has one creator, may have zero or one current assignee, and can contain many reports; each report can be associated with at most one case because `case_reports.report_id` is unique. Case events belong to one case and record one actor moderator. A report, a moderation action and an investigation case are distinct concepts: a case is a container for related reports, not an enforcement decision, and closing a case must not automatically change report statuses, create moderation actions or ban users.
 
 ---
 
@@ -82,6 +97,7 @@ impersonation
 - `assigned_moderator_id`, when present, must reference an existing moderator. That the moderator is active is a business rule enforced by the assignment service, not by the foreign key.
 - A report has at most one active assignee. Reassigning a report replaces `assigned_moderator_id`; the history of assignment changes belongs in the audit log, not in overwritten report rows.
 - The SQLAlchemy `Report` model includes this column; seed reports omit it and are treated as unassigned.
+- Investigation notes, evidence references, and at most one case association reference reports (see Entities 6–10). Creating or closing a case does not change a report's status.
 
 ---
 
@@ -148,6 +164,148 @@ Authentication material for moderators: exactly one salted Argon2id password has
 
 ---
 
+## Entity 6: Investigation notes
+
+Internal observations or findings recorded by a moderator while investigating a report. Notes are attached to a report and are not visible through public or unauthenticated endpoints once API support exists.
+
+| Field | Type | Required | Example | Notes |
+|---|---|---|---|---|
+| id | Integer | Yes | 7001 | Primary key, assigned by the system |
+| report_id | Integer | Yes | 5001 | Foreign key → `reports.id`; the report under investigation |
+| moderator_id | Integer | Yes | 2001 | Foreign key → `moderators.id`; author of the note |
+| content | Text | Yes | Consistent pattern of promotional replies across related reports. | Internal note text; non-empty, enforced by the database |
+| created_at | Datetime | Yes | 2026-09-12T09:15:00Z | ISO 8601, UTC; never edited |
+
+**Constraints and indexes:**
+- `report_id` and `moderator_id` must reference existing records.
+- `content` must contain non-whitespace text; empty and whitespace-only values are rejected by the database.
+- There is no `updated_at` field: a note is a historical record with a single creation timestamp.
+- Notes are append-only in the application layer: the planned note service and API will expose no update or delete methods, and notes must not be silently overwritten. This is not database-level immutability; privileged database operators can still modify or delete rows directly.
+- Index `ix_investigation_notes_report_id_created_at_id` on `(report_id, created_at, id)` supports chronological listing of a report's notes.
+
+---
+
+## Entity 7: Report evidence
+
+Structured references to evidence relevant to a report. The `reference` column stores a pointer or identifier, not the evidence payload itself.
+
+| Field | Type | Required | Example | Notes |
+|---|---|---|---|---|
+| id | Integer | Yes | 8001 | Primary key, assigned by the system |
+| report_id | Integer | Yes | 5001 | Foreign key → `reports.id`; the report the evidence supports |
+| submitted_by_moderator_id | Integer | Yes | 2001 | Foreign key → `moderators.id`; moderator who recorded the evidence |
+| evidence_type | Enum | Yes | url | One of `url`, `text_reference`, `external_reference` |
+| reference | Text | Yes | https://example.invalid/evidence/123 | Pointer or identifier; non-empty, enforced by the database |
+| description | Text | Yes | Reference to a fictional evidence resource. | Why the reference is relevant; non-empty, enforced by the database |
+| created_at | Datetime | Yes | 2026-09-12T09:20:00Z | ISO 8601, UTC; never edited |
+
+**Allowed evidence types:** `url`, `text_reference`, `external_reference`
+
+**Constraints and indexes:**
+- `report_id` and `submitted_by_moderator_id` must reference existing records.
+- `evidence_type` must be one of the allowed values, enforced by a database CHECK constraint.
+- `reference` and `description` must contain non-whitespace text; empty and whitespace-only values are rejected by the database.
+- `reference` stores a reference, not binary evidence. File uploads, object storage, screenshot processing, automatic URL fetching and external crawling are out of scope; references and descriptions are untrusted input, are not rendered as trusted HTML, and must not be logged if sensitive.
+- Evidence records are append-only in the application layer: the planned evidence service and API will expose no update or delete operations. The schema does not block direct `UPDATE` or `DELETE` by privileged database operators.
+- Index `ix_report_evidence_report_id_created_at_id` on `(report_id, created_at, id)` supports chronological listing of a report's evidence.
+
+---
+
+## Entity 8: Investigation cases
+
+A container for one or more related reports. A case is not itself a moderation decision; creating, progressing or closing a case is separate from the existing moderation-action workflow.
+
+| Field | Type | Required | Example | Notes |
+|---|---|---|---|---|
+| id | Integer | Yes | 6001 | Primary key, assigned by the system |
+| title | String(200) | Yes | Coordinated suspicious account activity | Non-empty, enforced by the database |
+| description | Text | No | Investigation into related fictional reports. | Optional; `NULL` is valid, but empty or whitespace-only strings are rejected by the database |
+| status | Enum | Yes | open | One of `open`, `investigating`, `pending_review`, `resolved`, `closed`; database default `open` |
+| priority | Enum | Yes | normal | One of `low`, `normal`, `high`, `critical`; database default `normal` |
+| assigned_moderator_id | Integer | No | 2002 | Foreign key → `moderators.id`; current assignee, `NULL` while unassigned |
+| created_by_moderator_id | Integer | Yes | 2001 | Foreign key → `moderators.id`; creator, always recorded even when unassigned |
+| created_at | Datetime | Yes | 2026-09-12T09:00:00Z | ISO 8601, UTC |
+| updated_at | Datetime | Yes | 2026-09-12T10:30:00Z | ISO 8601, UTC; records the latest case-level update |
+
+**Allowed statuses:** `open`, `investigating`, `pending_review`, `resolved`, `closed`
+
+**Allowed priorities:** `low`, `normal`, `high`, `critical`
+
+**Defaults:**
+- `status` defaults to `open`.
+- `priority` defaults to `normal`.
+- `assigned_moderator_id` defaults to `NULL`.
+- `created_by_moderator_id` is always required.
+
+**Constraints and indexes:**
+- `title` must contain non-whitespace text; empty and whitespace-only values are rejected by the database.
+- `description` may be `NULL`; empty and whitespace-only strings are rejected by a database CHECK constraint (`description IS NULL OR length(trim(description)) > 0`). API validation in a later part must agree with this rule.
+- `status` and `priority` must be one of their allowed values, enforced by database CHECK constraints; both columns are `NOT NULL` with database defaults `open` and `normal`.
+- `assigned_moderator_id` and `created_by_moderator_id` must reference existing moderators when present/required. The database does not check whether a moderator is active; that is a service rule for later parts.
+- Index `ix_investigation_cases_assigned_moderator_id` on `assigned_moderator_id` supports queries for cases assigned to a particular moderator.
+- Future case-management services (Sprint 6 Parts 3–5) will enforce the explicit status-transition matrix, require at least one associated report before a case can be `resolved` or `closed`, reject assignment to inactive moderators, treat same-status/same-priority requests as conflicts, and record each mutation with a matching case event in the same transaction. Closing a case will not change report statuses, create moderation actions or ban users.
+
+---
+
+## Entity 9: Case reports
+
+Associations between investigation cases and reports. A case may contain multiple reports; a report may belong to only one case at a time.
+
+| Field | Type | Required | Example | Notes |
+|---|---|---|---|---|
+| id | Integer | Yes | 6501 | Primary key, assigned by the system |
+| case_id | Integer | Yes | 6001 | Foreign key → `investigation_cases.id` |
+| report_id | Integer | Yes | 5001 | Foreign key → `reports.id`; unique across the table |
+| added_by_moderator_id | Integer | Yes | 2001 | Foreign key → `moderators.id`; moderator who associated the report |
+| added_at | Datetime | Yes | 2026-09-12T09:05:00Z | ISO 8601, UTC |
+
+**Constraints and indexes:**
+- `case_id`, `report_id` and `added_by_moderator_id` must reference existing records.
+- Named unique constraint `uq_case_reports_report_id` on `report_id`: a report may belong to at most one case, and the same report cannot be added to a case twice. The unique constraint is the database-level protection against concurrent duplicate associations; future services must translate integrity violations into a conflict response rather than relying only on an existence check.
+- Index `ix_case_reports_case_id` on `case_id` supports listing reports in a case; report lookup is served by the unique constraint index on `report_id`.
+- A case must have at least one associated report before it can be resolved or closed; this is a service rule for later parts, not a database trigger.
+- Removing reports from cases and transferring reports between cases are out of scope for Sprint 6.
+
+---
+
+## Entity 10: Case events
+
+An immutable record of a case-management operation: who did what to which case, structured details, and when. Events supply the case activity history.
+
+| Field | Type | Required | Example | Notes |
+|---|---|---|---|---|
+| id | Integer | Yes | 6801 | Primary key, assigned by the system |
+| case_id | Integer | Yes | 6001 | Foreign key → `investigation_cases.id` |
+| moderator_id | Integer | Yes | 2001 | Foreign key → `moderators.id`; actor who performed the operation |
+| event_type | Enum | Yes | status_changed | One of the event types below |
+| details | JSON | Yes | `{"previous_status": "open", "new_status": "investigating"}` | Structured JSON object describing the event |
+| created_at | Datetime | Yes | 2026-09-12T09:10:00Z | ISO 8601, UTC; never edited |
+
+**Allowed event types and details schema:**
+
+| Event type | Details object |
+|---|---|
+| `case_created` | `{"initial_report_id": 5001 \| null, "priority": "normal"}` |
+| `report_added` | `{"report_id": 5001}` |
+| `case_assigned` | `{"previous_moderator_id": null, "new_moderator_id": 2002}` |
+| `case_unassigned` | `{"previous_moderator_id": 2002, "new_moderator_id": null}` |
+| `status_changed` | `{"previous_status": "open", "new_status": "investigating"}` |
+| `priority_changed` | `{"previous_priority": "normal", "new_priority": "critical"}` |
+
+When a case is created with an initial report, the future service will record a separate `case_created` event and `report_added` event, because creation and report association are distinct operations. `case_created.details.initial_report_id` is `null` when no initial report is supplied.
+
+**Constraints and audit rules:**
+- `case_id` and `moderator_id` must reference existing records.
+- `event_type` must be one of the allowed values, enforced by a database CHECK constraint.
+- `details` is required and stored with portable SQLAlchemy `JSON` (`JSON` on PostgreSQL, JSON-backed text on SQLite). The type uses `none_as_null=True`, so a Python `None` is bound as SQL `NULL` and rejected by the `NOT NULL` constraint; an empty object is distinct from SQL `NULL`.
+- Event details must be a JSON object, not a scalar or array, and must follow the per-type schema above. The database JSON type does not guarantee object shape on both supported databases, so object/key validation is a service-layer rule to be implemented with the case services.
+- Events are append-only in the application layer: no endpoint or service method may update or delete an event, and no client-supplied actor ID is accepted once services/API exist. The schema does not provide database-level immutability; privileged database operators can still modify or delete rows directly.
+- Future case-management services must create the corresponding event for every case mutation and commit the event and mutation in one transaction; if event creation fails, the mutation must roll back. The event's actor identity will come from the authenticated request.
+- Notes and evidence have their own records and timestamps; their full content is not duplicated in case events.
+- Index `ix_case_events_case_id_created_at_id` on `(case_id, created_at, id)` supports deterministic chronological history queries.
+
+---
+
 ## Enumerated values summary
 
 | Enum | Values |
@@ -158,38 +316,50 @@ Authentication material for moderators: exactly one salted Argon2id password has
 | report status | pending, under_review, resolved, dismissed |
 | moderator role | moderator, senior_moderator, administrator |
 | moderation action | warning, suspension, ban, reinstatement, dismissal |
+| evidence_type | url, text_reference, external_reference |
+| case status | open, investigating, pending_review, resolved, closed |
+| case priority | low, normal, high, critical |
+| case event type | case_created, report_added, case_assigned, case_unassigned, status_changed, priority_changed |
 
 ---
 
 ## Timestamp convention
 
-Every `created_at` column uses the ORM `UTCDateTime` type and follows one rule: **timezone-aware UTC**.
+Every `created_at`, `updated_at` and `added_at` column uses the ORM `UTCDateTime` type and follows one rule: **timezone-aware UTC**.
 
 - Application code must pass timezone-aware datetimes; naive datetimes are rejected rather than guessed.
 - Values are converted to UTC before storage and returned with `timezone.utc`.
-- SQLite has no timezone-aware type, so it persists the normalized UTC value and the type re-attaches UTC on read. PostgreSQL stores a true `TIMESTAMP WITH TIME ZONE`.
+- SQLite has no timezone-aware type, so it persists the normalized UTC value and the type re-attaches UTC on read. PostgreSQL stores a true `TIMESTAMP WITH TIME ZONE` (the Alembic migration declares `DateTime(timezone=True)` for every new timestamp column).
 - Seed JSON uses ISO 8601 with a `Z` suffix (for example `2026-08-01T09:00:00Z`), matching the same UTC convention.
 
 ---
 
 ## Database enforcement
 
-The ORM models (`src/trust_safety/db/models.py`) enforce these rules in the database itself (added in Sprint 3, extended with the credential table in Sprint 4 Part 4):
+The ORM models (`src/trust_safety/db/models.py`) enforce these rules in the database itself (added in Sprint 3, extended with the credential table in Sprint 4 Part 4 and the investigation/case schema in Sprint 6 Part 1):
 
 - Unique `users.username`, `moderators.username` and `moderators.email`.
 - Unique `moderator_credentials.moderator_id`, referencing an existing moderator (one credential per moderator).
-- `users.username`, `moderators.username`, `reports.description` and `moderator_credentials.password_hash` are nonblank (empty or whitespace-only values are rejected).
-- Allowed values for account status, moderator role, report category, report severity, report status and moderation action.
+- Unique `case_reports.report_id` via named constraint `uq_case_reports_report_id` (a report belongs to at most one case and cannot be associated twice).
+- `users.username`, `moderators.username`, `reports.description`, `moderator_credentials.password_hash`, `investigation_notes.content`, `report_evidence.reference`, `report_evidence.description` and `investigation_cases.title` are nonblank (empty or whitespace-only values are rejected).
+- `investigation_cases.description` allows `NULL` but rejects empty or whitespace-only strings.
+- Allowed values for account status, moderator role, report category, report severity, report status, moderation action, evidence type, case status, case priority and case event type are enforced by named CHECK constraints.
 - `reporter_id != reported_user_id` (no self-reports).
 - `warnings_count >= 0` and `bans_count >= 0`.
 - `is_banned` agrees with `account_status` (`banned` ⇔ `is_banned = true`).
-- Every foreign key references an existing record; SQLite connections enable `PRAGMA foreign_keys=ON`.
-- Moderation `reason` is not empty or whitespace-only.
-- `created_at` values are timezone-aware UTC (see Timestamp convention).
-- Appending new moderation actions is a service rule, not a database rule: the schema does not prevent `UPDATE` or `DELETE` statements.
+- `investigation_cases.status` and `priority` are `NOT NULL` with database defaults `open` and `normal`; `created_by_moderator_id`, `created_at` and `updated_at` are required. `assigned_moderator_id`, `description` and other explicitly optional fields are nullable.
+- `case_events.details` is `NOT NULL` JSON with `none_as_null=True`; explicit SQL `NULL` values are rejected. The object-shape requirement is a service-layer rule.
+- Every foreign key references an existing record; SQLite connections enable `PRAGMA foreign_keys=ON`. This includes the new references: notes → reports/moderators, evidence → reports/moderators, cases → moderators (assignee and creator), case reports → cases/reports/moderators, and case events → cases/moderators.
+- Moderation `reason` and investigation note `content` are not empty or whitespace-only.
+- `created_at`, `updated_at` and `added_at` values are timezone-aware UTC (see Timestamp convention).
+- Query indexes are defined for report note/evidence chronology, case assignment lookup, case-report listing and case-event chronology: `ix_investigation_notes_report_id_created_at_id`, `ix_report_evidence_report_id_created_at_id`, `ix_investigation_cases_assigned_moderator_id`, `ix_case_reports_case_id`, `ix_case_events_case_id_created_at_id`.
+- Appending new moderation actions, investigation notes, evidence records and case events is a service rule, not a database rule: the schema does not prevent `UPDATE` or `DELETE` statements, and privileged database operators can modify rows directly. Database-level immutability is not claimed for these tables.
 
 These rules remain enforced by application services, because they depend on workflow context rather than a single row:
 
 - Only active moderators may receive assignments or record actions.
 - Report transitions: only `pending` reports can be assigned, only the assigned moderator can decide, only `under_review` reports accept a decision.
 - Action history is append-only: the service offers no update or delete operations.
+- Investigation notes and evidence references are append-only through the planned services/API (no edit or delete operations) and must not be visible through public or unauthenticated endpoints.
+- Case management (Sprint 6 Parts 3–5): only active moderators may be assigned, explicit status transitions only, a case cannot be resolved or closed without at least one associated report, duplicate associations and invalid transitions are conflicts, and no report removal or transfer is supported.
+- Case audit history: every case-management mutation creates the matching `case_event` in the same transaction using the authenticated actor; if event creation fails, the mutation rolls back. No endpoint updates or deletes case events.

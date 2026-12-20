@@ -406,9 +406,10 @@ same report.
 
 `src/trust_safety/db/` contains the SQLAlchemy 2.x foundation: environment
 driven URL configuration (`config.py`), an engine factory, a session factory,
-a shared declarative base and five ORM models (`User`, `Moderator`,
-`ModeratorCredential`, `Report`, `ModerationAction`) with foreign keys and
-CHECK constraints. Timestamps are timezone-aware UTC through the
+a shared declarative base and ten ORM models (`User`, `Moderator`,
+`ModeratorCredential`, `Report`, `ModerationAction`, `InvestigationNote`,
+`ReportEvidence`, `InvestigationCase`, `CaseReport`, `CaseEvent`) with
+foreign keys and CHECK constraints. Timestamps are timezone-aware UTC through the
 `UTCDateTime` column type; naive datetimes are rejected. SQLite is the fast
 local development and test database; PostgreSQL is the supported runtime
 database. The models avoid SQLite-only SQL.
@@ -462,9 +463,12 @@ Schema changes are versioned in `migrations/` and applied with Alembic.
 file) through `get_database_url()`, so the API and migrations target the same
 database and no credentials are committed.
 
-The initial revision `0001_initial_schema` creates the five tables with the
-same columns, unique constraints, foreign keys and CHECK constraints as the
-ORM models. From the repository root with the virtual environment active:
+The initial revision `0001_initial_schema` creates the five original tables
+with the same columns, unique constraints, foreign keys and CHECK constraints
+as the ORM models. Revision `0002_investigation_case_schema` adds the five
+investigation and case-management tables without modifying
+`0001_initial_schema` or the original tables. From the repository root with
+the virtual environment active:
 
 ```powershell
 # Apply all pending migrations
@@ -495,7 +499,7 @@ PostgreSQL integration tests are opt-in and require a dedicated disposable
 database via `TRUST_SAFETY_TEST_POSTGRESQL_URL`; see
 [docs/postgresql_setup.md](docs/postgresql_setup.md).
 
-For a quick local SQLite setup you can still create the five tables directly
+For a quick local SQLite setup you can still create the ten tables directly
 with `create_tables()` (this does not record an Alembic revision):
 
 ```powershell
