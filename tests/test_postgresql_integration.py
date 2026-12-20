@@ -873,7 +873,8 @@ class LivePostgreSQLTimestampTests(LivePostgreSQLSchemaTestCase):
             data_type = connection.execute(
                 text(
                     "SELECT data_type FROM information_schema.columns "
-                    "WHERE table_name = 'users' "
+                    "WHERE table_schema = current_schema() "
+                    "AND table_name = 'users' "
                     "AND column_name = 'created_at'"
                 )
             ).scalar_one()
