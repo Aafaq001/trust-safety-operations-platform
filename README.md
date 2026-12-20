@@ -531,6 +531,24 @@ token. Hashing/verification lives in `trust_safety.auth.password`, token
 creation/validation in `trust_safety.auth.token`, and the login rules in
 `trust_safety.services.auth_service`; the route itself only translates HTTP.
 
+This is a development-grade authentication implementation: passwords are
+stored only as Argon2id hashes, tokens are signed HS256 JWTs that expire after
+30 minutes, and the moderator row is re-checked on every request. Rate
+limiting, refresh tokens, token revocation, role-based permissions and timing
+side-channel mitigation are outside this milestone.
+
+### 1. Install the dependencies
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+`requirements.txt` includes `pwdlib[argon2]` (Argon2id hashing and
+verification) and `PyJWT` (access tokens). See [Installation](#installation)
+for creating and activating the virtual environment first.
+
+### 2. Configure the environment variable
+
 **Required environment variable** (shown in `.env.example`):
 
 | Variable | Purpose |
@@ -538,24 +556,49 @@ creation/validation in `trust_safety.auth.token`, and the login rules in
 | `TRUST_SAFETY_JWT_SECRET` | HMAC signing secret for access tokens; at least 32 characters |
 
 The secret is read from the environment on every token operation. If it is
-missing, blank or shorter than 32 characters, login and token validation fail
-with a generic `500 Internal Server Error` and never fall back to a default
-key. `.env` and other `.env.*` files are git-ignored, so only the variable name
-in `.env.example` is committed — never a real secret.
+missing, blank or shorter than 32 characters, login, token validation and
+protected endpoints fail with a generic `500 Internal Server Error` and never
+fall back to a default key. `.env` and other `.env.*` files are git-ignored,
+so only the variable name in `.env.example` is committed — never a real
+secret; the `CHANGE_ME` placeholder is rejected as insecure.
 
-For local development, generate a secret and set it in the current PowerShell
-session before starting the API:
+### 3. Generate a development JWT secret
+
+The API does not load `.env` files automatically; set the variable in the
+shell or your process manager. For local development, generate a secret and
+set it in the current PowerShell session:
 
 ```powershell
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 $env:TRUST_SAFETY_JWT_SECRET = "<paste the generated value here>"
+```
+
+### 4. Provision a moderator credential
+
+Initialize and seed the local database first (see [Database](#database) and
+[Importing the seed data](#importing-the-seed-data)), then set a development
+password for an existing active moderator:
+
+```powershell
+$env:PYTHONPATH = "src"
+python -m trust_safety.provisioning 2001
+```
+
+Only the Argon2 hash is stored; the seed JSON files never contain passwords.
+See
+[Moderator credential provisioning (development setup)](#moderator-credential-provisioning-development-setup)
+for the validation rules and tests.
+
+### 5. Start the API
+
+```powershell
 uvicorn trust_safety.main:app --app-dir src --reload
 ```
 
-The API does not load `.env` files automatically; set the variable in the
-shell or your process manager.
+- Interactive Swagger documentation: `http://127.0.0.1:8000/docs`
+- Health check: `http://127.0.0.1:8000/health` → `{"status": "ok"}`
 
-### Logging in
+### 6. Log in
 
 ```text
 POST /api/v1/auth/token
@@ -591,13 +634,75 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/auth/token" -C
   same `{"detail": "Invalid username or password."}` body and a
   `WWW-Authenticate: Bearer` header, so the response does not reveal which
   check failed. Missing or extra request fields return `422`.
-- **Enforcement:** every `/api/v1` read endpoint and the moderation endpoint
-  require `Authorization: Bearer <access-token>`. Missing, malformed, invalid
-  or expired tokens, and tokens whose moderator no longer exists, return `401`
-  with `WWW-Authenticate: Bearer`; inactive moderators return `403`. The
-  moderation endpoint takes the moderator identity from the token only and
-  rejects `moderator_id` in the request body with `422`. `/health` and the
-  login endpoint remain public.
+
+### 7. Use the access token in Swagger UI
+
+Swagger UI documents the API's real contract: the OpenAPI security scheme is
+`HTTPBearer` (`type: http`, `scheme: bearer`), not an OAuth2 login flow. You
+obtain a token from the JSON login endpoint and paste it into Swagger's
+Authorize dialog:
+
+1. Start the API with `TRUST_SAFETY_JWT_SECRET` set and open
+   `http://127.0.0.1:8000/docs`.
+2. Expand `POST /api/v1/auth/token`, click **Try it out**, replace the example
+   JSON body with your username and the password you provisioned, and click
+   **Execute**. Copy the `access_token` value from the response body (the
+   PowerShell example above returns the same value).
+3. Click **Authorize** (the padlock button near the top of the page). The
+   dialog lists the `HTTPBearer (http, Bearer)` scheme.
+4. Paste the token value into the **Value** field — just the token, without
+   the word `Bearer`; Swagger UI adds the `Authorization: Bearer <token>`
+   header itself. Click **Apply credentials**, confirm the scheme shows
+   **Authorized**, and click **Close**.
+5. Expand a protected operation such as `GET /api/v1/reports`, click
+   **Try it out**, then **Execute**. A `200` response with JSON confirms the
+   workflow. Operations that require the token show a padlock icon.
+6. Access tokens expire 30 minutes after login. After expiry, log in again and
+   repeat steps 2–4 to replace the token in Swagger UI. A missing, invalid or
+   expired token returns `401`; a token for an inactive moderator returns
+   `403`.
+
+### 8. Which endpoints require authentication
+
+Public (no token needed):
+
+- `GET /health` — liveness check
+- `POST /api/v1/auth/token` — login (issues tokens)
+
+Require `Authorization: Bearer <access_token>` for an active moderator:
+
+- `GET /api/v1/users`, `GET /api/v1/users/{user_id}`,
+  `GET /api/v1/users/{user_id}/reports`,
+  `GET /api/v1/users/{user_id}/moderation-actions`
+- `GET /api/v1/moderators`, `GET /api/v1/moderators/{moderator_id}`
+- `GET /api/v1/reports`, `GET /api/v1/reports/{report_id}`
+- `POST /api/v1/reports/{report_id}/moderation` — derives the acting moderator
+  from the token and rejects `moderator_id` in the request body with `422`
+
+Request example:
+
+```text
+GET /api/v1/reports
+Authorization: Bearer YOUR_ACCESS_TOKEN
+```
+
+Missing, malformed, invalid or expired tokens, and tokens whose moderator no
+longer exists, return `401` with a `WWW-Authenticate: Bearer` header. Tokens
+belonging to inactive moderators return `403`. Error responses never include
+raw JWT decoding errors or internal exception details. The OpenAPI contract in
+`/docs` marks every protected operation with the `HTTPBearer` security
+requirement and the `401`/`403` responses.
+
+### 9. Why `/health` remains public
+
+`/health` is a liveness probe for local checks, load balancers, process
+managers and uptime monitoring. Those callers usually have no moderator
+credentials, and monitoring must keep working even when token configuration is
+broken. The endpoint returns only the static value `{"status": "ok"}`, never
+touches the database, exposes no data and has no authentication dependency, so
+it also stays available while the signing secret is missing or invalid. The
+login endpoint must likewise stay public because it is how a caller obtains a
+token. Every data-bearing or state-changing endpoint requires authentication.
 
 Run the authentication tests:
 
@@ -606,6 +711,7 @@ python -m unittest discover -s tests -p "test_password.py" -v
 python -m unittest discover -s tests -p "test_token.py" -v
 python -m unittest discover -s tests -p "test_auth_service.py" -v
 python -m unittest discover -s tests -p "test_api_auth.py" -v
+python -m unittest discover -s tests -p "test_api_security.py" -v
 ```
 
 ## Running the tests
@@ -624,7 +730,12 @@ other decisions, validation, business-rule failures and transaction rollback
 through HTTP), and `tests/test_api_security.py` (missing, malformed, invalid,
 expired and unusable-subject tokens; inactive and removed moderators; public
 health and login; moderation identity derivation and impersonation attempts;
-shared request session). The tests authenticate through the seeded active
+shared request session; a sweep over every non-public operation in the
+OpenAPI contract confirming it rejects a missing token; generic `500` bodies
+for unexpected read failures; `/health` staying public when the signing
+secret is missing; moderator read endpoints never exposing credential data;
+and no passwords, hashes or tokens in captured logs). The tests authenticate
+through the seeded active
 moderators with tokens signed under a temporary test secret. The credential
 storage suite lives in `tests/test_credential_repository.py`,
 `tests/test_password.py` and `tests/test_provisioning.py` (plus
@@ -636,6 +747,47 @@ failures) and `tests/test_api_auth.py` (HTTP login, validation, generic 401s
 and missing-secret 500). The integration suites run against a temporary SQLite
 database seeded through the real importer and never touch the local
 `trust_safety.db`.
+
+## Manual security verification
+
+These are the results of following the setup in
+[Authentication (development setup)](#authentication-development-setup) on a
+disposable SQLite database seeded through the importer, with a development
+credential provisioned for moderator 2001 (`mod_sarah`) and the development
+server started with Uvicorn. The local development database was not used.
+
+| Test | Expected | Observed |
+|---|---|---|
+| Open `/health` without a token | `200` | `200`, `{"status":"ok"}` |
+| Open `/api/v1/reports` without a token | `401` | `401`, `WWW-Authenticate: Bearer`, `{"detail":"Not authenticated"}` |
+| Log in with valid credentials | `200` | `200`, bearer token returned |
+| Log in with invalid credentials | `401` | `401`, `WWW-Authenticate: Bearer`, `{"detail":"Invalid username or password."}` |
+| Open reports using a valid token | `200` | `200`, all 16 seeded reports returned |
+| Process a report using a valid token | `200` | `200`, report 5001 `resolved`, assigned moderator 2001, one `ban` action |
+| Process a report without a token | `401` | `401`, report 5004 left `pending` and unassigned |
+| Try sending `moderator_id` in the request body | `422` | `422`, report 5004 left `pending` and unassigned |
+| Use a token for an inactive moderator | `403` | `403`, `{"detail":"Moderator account is inactive."}` |
+
+Database records were checked directly in SQLite after the run:
+
+- `reports` row 5001: `status = resolved`, `assigned_moderator_id = 2001`.
+- `moderation_actions`: one row — `user_id = 1001`, `moderator_id = 2001`,
+  `report_id = 5001`, `action = ban`, with the submitted reason.
+- `reports` row 5004: still `pending` with `assigned_moderator_id = NULL`.
+- `moderator_credentials`: one row for moderator 2001 storing only an
+  `$argon2id$` hash, never the plaintext password.
+- Table counts: 13 users, 5 moderators, 16 reports, 1 action, 1 credential.
+
+The Swagger UI workflow in
+[Using the access token in Swagger UI](#7-use-the-access-token-in-swagger-ui)
+was also exercised interactively: after logging in through the JSON endpoint,
+pasting the token into the `HTTPBearer` Authorize dialog showed the scheme as
+**Authorized**, and executing `GET /api/v1/users` from `/docs` returned `200`
+with the seeded user JSON while the network log showed one `200` request
+carrying the bearer header. On the same server, `/openapi.json` declared
+`HTTPBearer` (`type: http`, `scheme: bearer`) with a security requirement on
+all nine protected operations and no security requirement on `/health` or
+`/api/v1/auth/token`.
 
 ## Integration testing
 
@@ -658,26 +810,28 @@ Screenshots will be added when the frontend is available.
 
 ## Project Status
 
-Currently in Sprint 4, Part 4 (in progress), Checkpoint 3: protected API
-endpoints and token-derived moderation identity. The repository contains the
-project structure, product documentation, data model, synthetic seed data, a
-tested JSON data-access layer used as the initial import source, the SQLAlchemy
-engine, session factory and ORM models, a repository layer for all persisted
-entities (including moderator credentials), a one-time importer that loads the
-seed data into SQLite, database-backed services for report assignment,
-moderation decisions and append-only action history, a workflow service that
-runs all three in one database transaction, Argon2 password-hash storage
-provisioned through a CLI setup command, password verification and signed
-30-minute HS256 access tokens with a login endpoint (`POST /api/v1/auth/token`),
-and a FastAPI application with a public health endpoint, read-only v1 endpoints
-for users, moderators, reports and moderation history, and a moderation
-workflow endpoint (`POST /api/v1/reports/{report_id}/moderation`) that exposes
-the transactional workflow over HTTP. All `/api/v1` read endpoints and the
-moderation endpoint require a bearer token for an active moderator; the
-moderation endpoint derives the acting moderator from the token and rejects
-`moderator_id` in the request body. Final security documentation and
-verification (Checkpoint 4), separate assign/decide endpoints and concurrency
-control are not implemented yet.
+Sprint 4, Part 4 (Checkpoints 1–4 complete): API hardening, authentication and
+authorization. The repository contains the project structure, product
+documentation, data model, synthetic seed data, a tested JSON data-access
+layer used as the initial import source, the SQLAlchemy engine, session
+factory and ORM models, a repository layer for all persisted entities
+(including moderator credentials), a one-time importer that loads the seed
+data into SQLite, database-backed services for report assignment, moderation
+decisions and append-only action history, a workflow service that runs all
+three in one database transaction, Argon2 password-hash storage provisioned
+through a CLI setup command, password verification and signed 30-minute HS256
+access tokens with a login endpoint (`POST /api/v1/auth/token`), and a FastAPI
+application with a public health endpoint, read-only v1 endpoints for users,
+moderators, reports and moderation history, and a moderation workflow endpoint
+(`POST /api/v1/reports/{report_id}/moderation`) that exposes the transactional
+workflow over HTTP. All `/api/v1` read endpoints and the moderation endpoint
+require a bearer token for an active moderator; the moderation endpoint
+derives the acting moderator from the token and rejects `moderator_id` in the
+request body. Setup, provisioning, login, Swagger UI token usage and manual
+verification results are documented above. Separate assign/decide endpoints,
+concurrency control, rate limiting, refresh tokens, token revocation,
+role-based permissions and timing side-channel mitigation are not implemented
+(outside this milestone).
 
 ## Disclaimer
 
