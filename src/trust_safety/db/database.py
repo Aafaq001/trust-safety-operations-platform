@@ -76,8 +76,9 @@ def create_tables(engine: Engine) -> None:
     """Create all tables registered on ``Base``.
 
     Models must be imported before metadata is used, otherwise SQLAlchemy
-    does not know about them. ``create_all`` is fine for local development;
-    schema migrations come later.
+    does not know about them. ``create_all`` remains a convenience for tests
+    and quick local setup; versioned schemas are managed by Alembic
+    migrations in ``migrations/``.
     """
     from trust_safety.db import models  # noqa: F401
 
