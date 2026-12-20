@@ -17,12 +17,15 @@ from __future__ import annotations
 from datetime import datetime
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -38,6 +41,15 @@ REPORT_SEVERITIES = "('low', 'medium', 'high', 'critical')"
 REPORT_STATUSES = "('pending', 'under_review', 'resolved', 'dismissed')"
 MODERATION_ACTIONS = (
     "('warning', 'suspension', 'ban', 'reinstatement', 'dismissal')"
+)
+EVIDENCE_TYPES = "('url', 'text_reference', 'external_reference')"
+CASE_STATUSES = (
+    "('open', 'investigating', 'pending_review', 'resolved', 'closed')"
+)
+CASE_PRIORITIES = "('low', 'normal', 'high', 'critical')"
+CASE_EVENT_TYPES = (
+    "('case_created', 'report_added', 'case_assigned', 'case_unassigned', "
+    "'status_changed', 'priority_changed')"
 )
 
 
@@ -173,4 +185,196 @@ class ModerationAction(Base):
     )
     action: Mapped[str] = mapped_column(String(30), nullable=False)
     reason: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+
+
+class InvestigationNote(Base):
+    __tablename__ = "investigation_notes"
+    __table_args__ = (
+        CheckConstraint(
+            "length(trim(content)) > 0",
+            name="ck_investigation_notes_content_non_empty",
+        ),
+        Index(
+            "ix_investigation_notes_report_id_created_at_id",
+            "report_id",
+            "created_at",
+            "id",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    report_id: Mapped[int] = mapped_column(
+        ForeignKey(
+            "reports.id", name="fk_investigation_notes_report_id_reports"
+        ),
+        nullable=False,
+    )
+    moderator_id: Mapped[int] = mapped_column(
+        ForeignKey(
+            "moderators.id",
+            name="fk_investigation_notes_moderator_id_moderators",
+        ),
+        nullable=False,
+    )
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+
+
+class ReportEvidence(Base):
+    __tablename__ = "report_evidence"
+    __table_args__ = (
+        CheckConstraint(
+            f"evidence_type IN {EVIDENCE_TYPES}",
+            name="ck_report_evidence_evidence_type",
+        ),
+        CheckConstraint(
+            "length(trim(reference)) > 0",
+            name="ck_report_evidence_reference_non_empty",
+        ),
+        CheckConstraint(
+            "length(trim(description)) > 0",
+            name="ck_report_evidence_description_non_empty",
+        ),
+        Index(
+            "ix_report_evidence_report_id_created_at_id",
+            "report_id",
+            "created_at",
+            "id",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    report_id: Mapped[int] = mapped_column(
+        ForeignKey("reports.id", name="fk_report_evidence_report_id_reports"),
+        nullable=False,
+    )
+    submitted_by_moderator_id: Mapped[int] = mapped_column(
+        ForeignKey(
+            "moderators.id",
+            name="fk_report_evidence_submitted_by_moderator_id_moderators",
+        ),
+        nullable=False,
+    )
+    evidence_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    reference: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+
+
+class InvestigationCase(Base):
+    __tablename__ = "investigation_cases"
+    __table_args__ = (
+        CheckConstraint(
+            "length(trim(title)) > 0",
+            name="ck_investigation_cases_title_non_empty",
+        ),
+        CheckConstraint(
+            "description IS NULL OR length(trim(description)) > 0",
+            name="ck_investigation_cases_description_non_empty",
+        ),
+        CheckConstraint(
+            f"status IN {CASE_STATUSES}",
+            name="ck_investigation_cases_status",
+        ),
+        CheckConstraint(
+            f"priority IN {CASE_PRIORITIES}",
+            name="ck_investigation_cases_priority",
+        ),
+        Index(
+            "ix_investigation_cases_assigned_moderator_id",
+            "assigned_moderator_id",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, server_default="open"
+    )
+    priority: Mapped[str] = mapped_column(
+        String(20), nullable=False, server_default="normal"
+    )
+    assigned_moderator_id: Mapped[int | None] = mapped_column(
+        ForeignKey(
+            "moderators.id",
+            name="fk_investigation_cases_assigned_moderator_id_moderators",
+        ),
+        nullable=True,
+    )
+    created_by_moderator_id: Mapped[int] = mapped_column(
+        ForeignKey(
+            "moderators.id",
+            name="fk_investigation_cases_created_by_moderator_id_moderators",
+        ),
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+
+
+class CaseReport(Base):
+    __tablename__ = "case_reports"
+    __table_args__ = (
+        UniqueConstraint("report_id", name="uq_case_reports_report_id"),
+        Index("ix_case_reports_case_id", "case_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    case_id: Mapped[int] = mapped_column(
+        ForeignKey(
+            "investigation_cases.id",
+            name="fk_case_reports_case_id_investigation_cases",
+        ),
+        nullable=False,
+    )
+    report_id: Mapped[int] = mapped_column(
+        ForeignKey("reports.id", name="fk_case_reports_report_id_reports"),
+        nullable=False,
+    )
+    added_by_moderator_id: Mapped[int] = mapped_column(
+        ForeignKey(
+            "moderators.id",
+            name="fk_case_reports_added_by_moderator_id_moderators",
+        ),
+        nullable=False,
+    )
+    added_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+
+
+class CaseEvent(Base):
+    __tablename__ = "case_events"
+    __table_args__ = (
+        CheckConstraint(
+            f"event_type IN {CASE_EVENT_TYPES}",
+            name="ck_case_events_event_type",
+        ),
+        Index(
+            "ix_case_events_case_id_created_at_id",
+            "case_id",
+            "created_at",
+            "id",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    case_id: Mapped[int] = mapped_column(
+        ForeignKey(
+            "investigation_cases.id",
+            name="fk_case_events_case_id_investigation_cases",
+        ),
+        nullable=False,
+    )
+    moderator_id: Mapped[int] = mapped_column(
+        ForeignKey(
+            "moderators.id",
+            name="fk_case_events_moderator_id_moderators",
+        ),
+        nullable=False,
+    )
+    event_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    details: Mapped[dict] = mapped_column(
+        JSON(none_as_null=True), nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
