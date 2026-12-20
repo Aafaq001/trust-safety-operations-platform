@@ -924,16 +924,20 @@ the migration environment resolves the database through the same
 `TRUST_SAFETY_DATABASE_URL` configuration as the API. Upgrade, downgrade,
 repeat-upgrade, autogenerate drift check and CLI behavior are covered by
 tests on temporary SQLite databases. The existing SQLite test workflow and
-the explicit (non-automatic) startup behavior are unchanged. Migrations have
-not yet been run against a live PostgreSQL server (later sprint parts).
+the explicit (non-automatic) startup behavior are unchanged. At the close of
+Part 2, migrations had not yet been run against a live PostgreSQL server; that
+live verification was subsequently completed in Part 3 (see above and
+[docs/postgresql_setup.md](docs/postgresql_setup.md)).
 
 Sprint 5, Part 1 (PostgreSQL readiness): environment-driven database URL
 configuration (`TRUST_SAFETY_DATABASE_URL`, defaulting to the local SQLite
 file), `psycopg[binary]` PostgreSQL driver support, and application-owned
 engine disposal during shutdown. SQLite remains the default local and test
 database; a PostgreSQL URL selects the `postgresql` dialect with the
-`psycopg` driver without requiring a live server yet. Verification against a
-live PostgreSQL server is not implemented yet (later sprint parts).
+`psycopg` driver without requiring a live server yet. At the close of Part 1,
+verification against a live PostgreSQL server was not implemented; it was
+subsequently completed in Part 3 (see above and
+[docs/postgresql_setup.md](docs/postgresql_setup.md)).
 
 Sprint 4, Part 4 (Checkpoints 1–4 complete): API hardening, authentication and
 authorization. The repository contains the project structure, product
