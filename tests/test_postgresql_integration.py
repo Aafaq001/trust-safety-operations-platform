@@ -18,6 +18,7 @@ import os
 import subprocess
 import sys
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 from urllib.parse import unquote
@@ -28,13 +29,14 @@ from alembic import command  # noqa: E402
 from alembic.config import Config  # noqa: E402
 from sqlalchemy import inspect, select, text  # noqa: E402
 from sqlalchemy.engine import make_url  # noqa: E402
-from sqlalchemy.exc import IntegrityError  # noqa: E402
+from sqlalchemy.exc import IntegrityError, StatementError  # noqa: E402
 
 from repository_support import (  # noqa: E402
     CREATED_AT,
     moderation_action,
     moderator,
     report,
+    table_counts,
     user,
 )
 from trust_safety.db.config import DATABASE_URL_ENV, get_database_url  # noqa: E402
@@ -42,7 +44,26 @@ from trust_safety.db.database import (  # noqa: E402
     make_engine,
     make_session_factory,
 )
-from trust_safety.db.models import ModeratorCredential, User  # noqa: E402
+from trust_safety.db.models import (  # noqa: E402
+    Moderator,
+    ModeratorCredential,
+    ModerationAction,
+    Report,
+    User,
+)
+from trust_safety.repositories import (  # noqa: E402
+    moderation_action_repository,
+    moderator_repository,
+    report_repository,
+    user_repository,
+)
+from trust_safety.repositories.user_repository import create_user  # noqa: E402
+from trust_safety.seed_importer import (  # noqa: E402
+    SeedImportError,
+    import_seed_data,
+)
+from trust_safety.services import workflow_service  # noqa: E402
+from trust_safety.services.workflow_service import process_report  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ALEMBIC_INI = REPO_ROOT / "alembic.ini"
@@ -575,6 +596,318 @@ class LivePostgreSQLConstraintTests(LivePostgreSQLSchemaTestCase):
             self.assertIsNotNone(stored)
             self.assertEqual(stored.account_status, "banned")
             self.assertTrue(stored.is_banned)
+
+
+class LivePostgreSQLSeedImportTests(LivePostgreSQLSchemaTestCase):
+    def test_seed_import_populates_expected_counts_and_preserves_ids(self):
+        with self.Session() as session:
+            counts = import_seed_data(session)
+            self.assertEqual(
+                counts,
+                {
+                    "users": 13,
+                    "moderators": 5,
+                    "reports": 16,
+                    "moderation_actions": 0,
+                },
+            )
+            session.commit()
+
+        with self.Session() as fresh:
+            self.assertEqual(
+                table_counts(fresh),
+                {
+                    "users": 13,
+                    "moderators": 5,
+                    "reports": 16,
+                    "moderation_actions": 0,
+                },
+            )
+            self.assertEqual(
+                [
+                    row.id
+                    for row in fresh.scalars(select(User).order_by(User.id))
+                ],
+                list(range(1001, 1014)),
+            )
+            self.assertEqual(
+                [
+                    row.id
+                    for row in fresh.scalars(
+                        select(Moderator).order_by(Moderator.id)
+                    )
+                ],
+                list(range(2001, 2006)),
+            )
+            self.assertEqual(
+                [
+                    row.id
+                    for row in fresh.scalars(select(Report).order_by(Report.id))
+                ],
+                list(range(5001, 5017)),
+            )
+            for stored_report in fresh.scalars(select(Report)):
+                self.assertIsNotNone(
+                    fresh.get(User, stored_report.reporter_id)
+                )
+                self.assertIsNotNone(
+                    fresh.get(User, stored_report.reported_user_id)
+                )
+                self.assertIsNone(stored_report.assigned_moderator_id)
+
+    def test_seed_records_are_retrievable_through_repositories(self):
+        with self.Session() as session:
+            import_seed_data(session)
+            session.commit()
+
+        with self.Session() as session:
+            users = user_repository.list_users(session)
+            self.assertEqual([row.id for row in users], list(range(1001, 1014)))
+            alpha = user_repository.get_user_by_id(session, 1001)
+            self.assertIsNotNone(alpha)
+            self.assertEqual(alpha.username, "user_alpha")
+            self.assertEqual(
+                user_repository.get_user_by_username(
+                    session, "user_alpha"
+                ).id,
+                1001,
+            )
+            self.assertIsNone(user_repository.get_user_by_id(session, 9999))
+
+            moderators = moderator_repository.list_moderators(session)
+            self.assertEqual(
+                [row.id for row in moderators], list(range(2001, 2006))
+            )
+            self.assertEqual(
+                moderator_repository.get_moderator_by_id(
+                    session, 2001
+                ).username,
+                "mod_sarah",
+            )
+            self.assertEqual(
+                moderator_repository.get_moderator_by_username(
+                    session, "mod_sarah"
+                ).id,
+                2001,
+            )
+
+            reports = report_repository.list_reports(session)
+            self.assertEqual(
+                [row.id for row in reports], list(range(5001, 5017))
+            )
+            self.assertEqual(
+                report_repository.get_report_by_id(session, 5001).id, 5001
+            )
+            self.assertEqual(
+                [
+                    row.id
+                    for row in report_repository.get_reports_by_status(
+                        session, "pending"
+                    )
+                ],
+                [5001, 5004, 5009, 5013, 5015],
+            )
+            self.assertEqual(
+                [
+                    row.id
+                    for row in report_repository.get_reports_for_user(
+                        session, 1001
+                    )
+                ],
+                [5001, 5006, 5013],
+            )
+            self.assertEqual(
+                moderation_action_repository.list_actions(session), []
+            )
+
+    def test_importer_does_not_commit_callers_transaction(self):
+        writer = self.open_session()
+        counts = import_seed_data(writer)
+        self.assertEqual(counts["users"], 13)
+        self.assertEqual(table_counts(writer)["reports"], 16)
+        self.assertTrue(writer.in_transaction())
+
+        reader = self.open_session()
+        self.assertEqual(
+            table_counts(reader),
+            {
+                "users": 0,
+                "moderators": 0,
+                "reports": 0,
+                "moderation_actions": 0,
+            },
+        )
+
+        writer.rollback()
+        self.assertEqual(
+            table_counts(reader),
+            {
+                "users": 0,
+                "moderators": 0,
+                "reports": 0,
+                "moderation_actions": 0,
+            },
+        )
+
+    def test_importer_rejects_non_empty_database(self):
+        with self.Session() as session:
+            create_user(session, user(1001, "user_alpha"))
+            session.commit()
+
+        session = self.open_session()
+        with self.assertRaises(SeedImportError):
+            import_seed_data(session)
+        session.rollback()
+
+        with self.Session() as fresh:
+            self.assertEqual(
+                table_counts(fresh),
+                {
+                    "users": 1,
+                    "moderators": 0,
+                    "reports": 0,
+                    "moderation_actions": 0,
+                },
+            )
+
+
+class LivePostgreSQLModerationWorkflowTests(LivePostgreSQLSchemaTestCase):
+    def seed_database(self):
+        with self.Session() as session:
+            import_seed_data(session)
+            session.commit()
+
+    def test_ban_decision_persists_report_state_and_single_action(self):
+        self.seed_database()
+
+        with self.Session() as session:
+            target = report_repository.get_report_by_id(session, 5001)
+            self.assertEqual(target.status, "pending")
+            self.assertIsNone(target.assigned_moderator_id)
+            reported_user_id = target.reported_user_id
+
+            result = process_report(session, 5001, 2001, "ban", BAN_REASON)
+
+            self.assertEqual(result.report.status, "resolved")
+            self.assertEqual(result.report.assigned_moderator_id, 2001)
+            self.assertEqual(result.action.action, "ban")
+            self.assertEqual(result.action.moderator_id, 2001)
+            self.assertEqual(result.action.user_id, reported_user_id)
+            self.assertEqual(result.action.report_id, 5001)
+            self.assertEqual(result.action.reason, BAN_REASON)
+
+        with self.Session() as fresh:
+            stored = report_repository.get_report_by_id(fresh, 5001)
+            self.assertEqual(stored.status, "resolved")
+            self.assertEqual(stored.assigned_moderator_id, 2001)
+
+            actions = list(fresh.scalars(select(ModerationAction)))
+            self.assertEqual(len(actions), 1)
+            action = actions[0]
+            self.assertEqual(action.action, "ban")
+            self.assertEqual(action.moderator_id, 2001)
+            self.assertEqual(action.user_id, reported_user_id)
+            self.assertEqual(action.report_id, 5001)
+            self.assertEqual(action.reason, BAN_REASON)
+            self.assertIsNotNone(action.created_at.tzinfo)
+            self.assertEqual(
+                action.created_at.utcoffset().total_seconds(), 0
+            )
+            self.assertEqual(
+                [
+                    row.id
+                    for row in moderation_action_repository.get_actions_for_user(
+                        fresh, reported_user_id
+                    )
+                ],
+                [action.id],
+            )
+
+            untouched = report_repository.get_report_by_id(fresh, 5004)
+            self.assertEqual(untouched.status, "pending")
+            self.assertIsNone(untouched.assigned_moderator_id)
+
+    def test_workflow_failure_rolls_back_everything(self):
+        self.seed_database()
+
+        with self.Session() as session:
+            with mock.patch.object(
+                workflow_service,
+                "record_moderation_action",
+                side_effect=RuntimeError(
+                    "Simulated audit persistence failure"
+                ),
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError, "Simulated audit persistence failure"
+                ):
+                    process_report(session, 5001, 2001, "ban", BAN_REASON)
+            self.assertTrue(session.is_active)
+
+        with self.Session() as fresh:
+            stored = report_repository.get_report_by_id(fresh, 5001)
+            self.assertEqual(stored.status, "pending")
+            self.assertIsNone(stored.assigned_moderator_id)
+            self.assertEqual(
+                fresh.scalars(select(ModerationAction)).all(), []
+            )
+            self.assertEqual(
+                table_counts(fresh),
+                {
+                    "users": 13,
+                    "moderators": 5,
+                    "reports": 16,
+                    "moderation_actions": 0,
+                },
+            )
+
+
+class LivePostgreSQLTimestampTests(LivePostgreSQLSchemaTestCase):
+    def test_utc_timestamp_round_trip_is_timezone_aware_and_same_instant(self):
+        original = datetime(
+            2026, 1, 1, 17, 30, tzinfo=timezone(timedelta(hours=5))
+        )
+        expected_utc = datetime(2026, 1, 1, 12, 30, tzinfo=timezone.utc)
+
+        with self.engine.connect() as connection:
+            data_type = connection.execute(
+                text(
+                    "SELECT data_type FROM information_schema.columns "
+                    "WHERE table_name = 'users' "
+                    "AND column_name = 'created_at'"
+                )
+            ).scalar_one()
+        self.assertEqual(data_type, "timestamp with time zone")
+
+        with self.Session() as session:
+            session.add(user(1001, "user_alpha", created_at=original))
+            session.commit()
+
+        with self.Session() as fresh:
+            stored = fresh.get(User, 1001)
+            self.assertIsNotNone(stored.created_at.tzinfo)
+            self.assertEqual(stored.created_at.utcoffset().total_seconds(), 0)
+            self.assertEqual(stored.created_at, expected_utc)
+            self.assertEqual(
+                stored.created_at.astimezone(timezone.utc),
+                original.astimezone(timezone.utc),
+            )
+            self.assertEqual(
+                stored.created_at.timestamp(), original.timestamp()
+            )
+
+    def test_naive_timestamp_is_rejected_and_not_persisted(self):
+        session = self.open_session()
+        session.add(
+            user(1001, "user_alpha", created_at=datetime(2026, 1, 1, 12, 30))
+        )
+        with self.assertRaises(StatementError) as caught:
+            session.commit()
+        self.assertIsInstance(caught.exception.orig, ValueError)
+        session.rollback()
+
+        with self.Session() as fresh:
+            self.assertIsNone(fresh.get(User, 1001))
 
 
 if __name__ == "__main__":
