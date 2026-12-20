@@ -435,8 +435,9 @@ class LivePostgreSQLSchemaTestCase(LivePostgreSQLTestCase):
                 + scrub_database_url(str(exc), cls.database_url)
             ) from None
 
-    def setUp(self):
-        with self.engine.begin() as connection:
+    @classmethod
+    def truncate_tables(cls):
+        with cls.engine.begin() as connection:
             connection.execute(
                 text(
                     "TRUNCATE TABLE moderation_actions, reports, "
@@ -444,6 +445,12 @@ class LivePostgreSQLSchemaTestCase(LivePostgreSQLTestCase):
                     "RESTART IDENTITY CASCADE"
                 )
             )
+
+    def setUp(self):
+        self.truncate_tables()
+
+    def tearDown(self):
+        self.truncate_tables()
 
     def open_session(self):
         session = self.Session()
