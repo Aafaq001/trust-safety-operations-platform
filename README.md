@@ -20,8 +20,9 @@ Implemented so far:
 - Database-backed moderation services with caller-owned transactions
 - Atomic moderation workflow: assignment, decision and audit action commit or roll back together
 - FastAPI application foundation with a `/health` liveness endpoint
-- Read-only REST API (v1) for users, moderators, reports and moderation history, protected by bearer-token authentication
+- REST API (v1) for users, moderators, reports, moderation history, investigation notes, evidence references and investigation cases, protected by bearer-token authentication
 - Moderation workflow write endpoint (`POST /api/v1/reports/{report_id}/moderation`) that reuses the transactional workflow service and derives the acting moderator from the access token
+- Investigation and case-management endpoints for notes, evidence, case creation, report association, assignment, status, priority and append-only event history
 - Moderator credential storage: one Argon2 password hash per moderator in a separate table, provisioned through a CLI setup command (no plaintext passwords stored or seeded)
 - Moderator login endpoint (`POST /api/v1/auth/token`): verifies the stored Argon2 hash and returns a signed, 30-minute JWT bearer token; every `/api/v1` read endpoint and the moderation endpoint require that token
 
@@ -124,8 +125,10 @@ tables as well.
 
 The read endpoints live under `/api/v1`. Responses are validated by Pydantic
 schemas, not raw ORM objects. The moderation workflow write endpoint is
-documented in [Moderation API](#moderation-api-write-endpoint); the login
-endpoint is documented in
+documented in [Moderation API](#moderation-api-write-endpoint), the
+investigation and case endpoints in
+[Investigation and case management API](#investigation-and-case-management-api),
+and the login endpoint in
 [Authentication (development setup)](#authentication-development-setup).
 Every read endpoint requires an active moderator's bearer token:
 `Authorization: Bearer <access_token>`. Requests without a valid token receive
@@ -147,8 +150,10 @@ public.
 The `status` filter accepts exactly `pending`, `under_review`, `resolved` and
 `dismissed`. An invalid value returns HTTP `422`; omitting it returns every
 report. Missing records return `404` with a JSON `detail` such as
-`{"detail": "User not found"}`. The only write endpoints are
-`POST /api/v1/reports/{report_id}/moderation` and the login endpoint
+`{"detail": "User not found"}`. Other authenticated endpoints are listed in
+[Investigation and case management API](#investigation-and-case-management-api);
+the existing workflow write endpoint remains
+`POST /api/v1/reports/{report_id}/moderation`, and the login endpoint is
 `POST /api/v1/auth/token`.
 
 Example responses:
@@ -182,8 +187,9 @@ GET /api/v1/reports/5001
 
 The seed data contains no moderation actions, so
 `/api/v1/users/{user_id}/moderation-actions` returns `[]` until the moderation
-workflow runs. Separate assign and decide endpoints are not implemented; both
-steps run together through the moderation workflow endpoint.
+workflow runs. Separate report-assignment and decision endpoints are not
+implemented; both steps run together through the moderation workflow endpoint.
+Case assignment is a separate case-management operation described below.
 
 ### Moderation API (write endpoint)
 
@@ -326,6 +332,58 @@ identifies the moderator, the moderator row is re-checked on every request,
 inactive moderators are refused with `403`, and `moderator_id` in the body is
 rejected as an unexpected field with `422`.
 
+## Investigation and case management API
+
+These endpoints reuse the Sprint 6 services; the routes validate HTTP shape,
+authenticate the moderator and commit the request's transaction, but they do
+not reimplement business rules. Every endpoint requires an active moderator's
+bearer token, just like the existing API.
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/api/v1/reports/{report_id}/notes` | Create a note authored by the authenticated moderator |
+| GET | `/api/v1/reports/{report_id}/notes` | List a report's notes, oldest first |
+| GET | `/api/v1/notes/{note_id}` | Retrieve one note |
+| POST | `/api/v1/reports/{report_id}/evidence` | Store a `url`, `text_reference` or `external_reference` record |
+| GET | `/api/v1/reports/{report_id}/evidence` | List a report's evidence, oldest first |
+| GET | `/api/v1/evidence/{evidence_id}` | Retrieve one evidence record |
+| POST | `/api/v1/cases` | Create an `open` case; creator comes from the token |
+| GET | `/api/v1/cases` | List cases newest first |
+| GET | `/api/v1/cases/{case_id}` | Retrieve one case |
+| POST | `/api/v1/cases/{case_id}/reports` | Associate a report with a case |
+| PATCH | `/api/v1/cases/{case_id}/assignment` | Assign or reassign to an active moderator |
+| DELETE | `/api/v1/cases/{case_id}/assignment` | Remove the current assignment |
+| PATCH | `/api/v1/cases/{case_id}/status` | Apply a permitted status transition |
+| PATCH | `/api/v1/cases/{case_id}/priority` | Change priority |
+| GET | `/api/v1/cases/{case_id}/events` | Read the append-only case event history |
+
+**Identity:** every actor ID is derived from the JWT-authenticated moderator.
+Request bodies reject actor, creator, assignee, status, association-actor and
+timestamp fields as unexpected (`422`) where those values are not part of the
+operation. Assignment receives only `target_moderator_id`; the service decides
+whether the authenticated moderator may perform it.
+
+**Validation and errors:** request schemas use `extra="forbid"` and reject
+blank required text and invalid enum values with `422`. Missing records return
+`404`, assignment authorization failures return `403`, and state conflicts
+(duplicate association, invalid transition, resolve/close without a report,
+inactive target moderator) return `409`. An inactive authenticated moderator is
+rejected by the shared authentication dependency with `403`. Unexpected errors
+propagate to FastAPI's generic `500` response.
+
+**Transactions:** the services never commit. Each successful mutating route
+commits once after the service returns, so a case mutation and its generated
+event, or a report association and its `report_added` event, persist together.
+A rejected service call or failed event write leaves the session to its
+dependency, which closes it without committing, so no partial rows remain.
+
+**Append-only behavior:** note and evidence endpoints have no edit or delete
+operations. Evidence references are stored as untrusted text and are never
+fetched, resolved or previewed. Case events are created only by successful
+service mutations; there is no endpoint to create, edit or delete an event.
+No database model, migration or moderation-workflow behavior changed in this
+API milestone.
+
 ## Running the data layer
 
 The loader finds `data/seed/` relative to its own file, so it works from any
@@ -352,17 +410,20 @@ access:
 | `decision_service` | `make_decision(session, report_id, moderator_id, decision, reason)` | Set warning, suspension, ban or dismissal on an assigned report |
 | `action_history_service` | `record_moderation_action(...)`, `get_actions_for_user(session, user_id)` | Append audit records and read a user's history, oldest first |
 | `workflow_service` | `process_report(session, report_id, moderator_id, decision, reason)` | Run assignment, decision and audit recording in one transaction |
+| `investigation_note_service` | `create_investigation_note`, `get_investigation_note`, `get_notes_for_report` | Append and read investigation notes with active-actor and report validation |
+| `report_evidence_service` | `create_report_evidence`, `get_report_evidence`, `get_evidence_for_report` | Append and read untrusted evidence references |
 | `case_management_service` | `create_case`, `add_report_to_case`, `assign_case`, `unassign_case`, `update_case_status`, `update_case_priority`, `get_case`, `get_cases`, `get_case_events` | Create and manage investigation cases with append-only case events |
 
-Each function takes a caller-supplied SQLAlchemy `Session`. The three
-lower-level services and `case_management_service` read and write through the
-repositories, call `flush()` so violations surface immediately, and never
-`commit()`, `rollback()` or close the session — the caller decides whether to
-commit or roll back. `workflow_service.process_report` is the deliberate
-exception: it owns its transaction with `session.begin()` and commits or rolls
-it back, while session creation and closing still belong to the caller. A
-rejected call writes nothing. The JSON seed files are only an import source;
-they are never modified by services.
+Each function takes a caller-supplied SQLAlchemy `Session`. The lower-level
+services and `case_management_service` read and write through the repositories,
+call `flush()` so violations surface immediately, and never `commit()`,
+`rollback()` or close the session — the caller decides whether to commit or
+roll back. The Part 4 API routes are that caller: a successful mutation is
+committed once at the request boundary. `workflow_service.process_report`
+remains the deliberate exception: it owns its transaction with
+`session.begin()` and commits or rolls it back, while session creation and
+closing still belong to the caller. A rejected call writes nothing. The JSON
+seed files are only an import source; they are never modified by services.
 
 ### Transactional workflow
 
@@ -865,7 +926,12 @@ contract including the bearer security scheme), `tests/test_api_dependencies.py`
 `tests/test_api_reports.py` and `tests/test_api_moderation_actions.py`,
 `tests/test_api_moderation.py` (moderation workflow write endpoint: success,
 other decisions, validation, business-rule failures and transaction rollback
-through HTTP), and `tests/test_api_security.py` (missing, malformed, invalid,
+through HTTP), `tests/test_investigation_api.py` (note and evidence creation,
+identity, listing, retrieval, validation and 404s through HTTP),
+`tests/test_case_api.py` (case creation, report association, assignment
+permissions, all status transitions, priority, event history, OpenAPI,
+authentication and event-failure rollback through HTTP), and
+`tests/test_api_security.py` (missing, malformed, invalid,
 expired and unusable-subject tokens; inactive and removed moderators; public
 health and login; moderation identity derivation and impersonation attempts;
 shared request session; a sweep over every non-public operation in the
@@ -895,7 +961,8 @@ The investigation and case-management suites live in
 `tests/test_investigation_note_service.py`,
 `tests/test_report_evidence_repository.py`,
 `tests/test_report_evidence_service.py` and
-`tests/test_investigation_schema.py`. The opt-in live PostgreSQL suites in
+`tests/test_investigation_schema.py`, with their HTTP coverage in
+`tests/test_investigation_api.py` and `tests/test_case_api.py`. The opt-in live PostgreSQL suites in
 `tests/test_postgresql_integration.py` also cover case lifecycle events,
 unique report-to-case association, foreign keys, JSON details, UTC timestamps
 and atomic rollback when `TRUST_SAFETY_TEST_POSTGRESQL_URL` is set.
@@ -938,8 +1005,8 @@ pasting the token into the `HTTPBearer` Authorize dialog showed the scheme as
 with the seeded user JSON while the network log showed one `200` request
 carrying the bearer header. On the same server, `/openapi.json` declared
 `HTTPBearer` (`type: http`, `scheme: bearer`) with a security requirement on
-all nine protected operations and no security requirement on `/health` or
-`/api/v1/auth/token`.
+all protected operations registered at that time (nine) and no security
+requirement on `/health` or `/api/v1/auth/token`.
 
 ## Integration testing
 
@@ -961,6 +1028,18 @@ separately in `tests/test_workflow_service.py`.
 Screenshots will be added when the frontend is available.
 
 ## Project Status
+
+Sprint 6, Part 4 (Investigation and Case Management API): authenticated FastAPI
+endpoints for investigation notes, report evidence, case creation and reads,
+case-report association, assignment and unassignment, status and priority
+updates, and append-only case event history. Request schemas reject unexpected
+fields; actor identity comes only from the authenticated moderator; service
+exceptions map to 401/403/404/409/422/500; and successful mutations commit at
+the request boundary so their events persist atomically. Covered by
+`tests/test_investigation_api.py` and `tests/test_case_api.py` (80 new HTTP
+tests) plus updated OpenAPI and route-protection sweeps; the full SQLite suite
+passes with 765 tests and 7 opt-in PostgreSQL skips. No model, migration,
+frontend or moderation-workflow changes.
 
 Sprint 6, Part 3 (Case Management Services): database-backed case-management
 service layer in `src/trust_safety/services/case_management_service.py` with

@@ -2,9 +2,9 @@
 
 This document defines the entities the platform stores, their fields, constraints and relationships.
 
-**Implementation status:** All four core entities, the moderator-credential table and the five Sprint 6 investigation/case tables have SQLAlchemy ORM models in `src/trust_safety/db/models.py`, and the database enforces their structural constraints (types, enums, uniqueness, foreign keys, numeric ranges, self-report prevention, nonblank text checks and case defaults). Seed users, moderators and reports are imported into the database through `src/trust_safety/seed_importer.py`, preserving IDs and relationships; there is no moderation-action seed file, so those rows are created through the action-history service. The assignment, decision and action-history services are database-backed and accept a caller-owned SQLAlchemy session; `workflow_service.process_report` composes them in a single transaction that commits all three changes or rolls them all back. Moderator credentials are never seeded: one Argon2 password hash per moderator is stored in `moderator_credentials` through the provisioning CLI (development setup; login is not implemented yet).
+**Implementation status:** All four core entities, the moderator-credential table and the five Sprint 6 investigation/case tables have SQLAlchemy ORM models in `src/trust_safety/db/models.py`, and the database enforces their structural constraints (types, enums, uniqueness, foreign keys, numeric ranges, self-report prevention, nonblank text checks and case defaults). Seed users, moderators and reports are imported into the database through `src/trust_safety/seed_importer.py`, preserving IDs and relationships; there is no moderation-action seed file, so those rows are created through the action-history service. The assignment, decision and action-history services are database-backed and accept a caller-owned SQLAlchemy session; `workflow_service.process_report` composes them in a single transaction that commits all three changes or rolls them all back. Moderator credentials are never seeded: one Argon2 password hash per moderator is stored in `moderator_credentials` through the provisioning CLI, and the JSON login endpoint verifies it and issues a bearer token.
 
-The Sprint 6 investigation and case-management schema (`investigation_notes`, `report_evidence`, `investigation_cases`, `case_reports`, `case_events`) is implemented in the ORM models and Alembic revision `0002_investigation_case_schema`, which follows the unchanged `0001_initial_schema` revision. Repositories, services, API endpoints, case workflow transitions and authorization for these new entities are not implemented yet; they belong to Sprint 6 Parts 2–6. Business rules described below as future service rules are therefore not yet enforced by application code. Append-only behavior for notes, evidence and case events will be enforced in the application layer when those interfaces are implemented; the database schema does not itself block `UPDATE` or `DELETE` statements.
+The Sprint 6 investigation and case-management schema (`investigation_notes`, `report_evidence`, `investigation_cases`, `case_reports`, `case_events`) is implemented in the ORM models and Alembic revision `0002_investigation_case_schema`, which follows the unchanged `0001_initial_schema` revision. Repositories and services were added in Sprint 6 Parts 2–3, and authenticated FastAPI endpoints in Part 4. Notes, evidence and case events are append-only through the application interfaces: the services and API expose no update or delete operations, and actor IDs always come from the authenticated moderator. The database schema does not itself block `UPDATE` or `DELETE` statements by privileged operators.
 
 ## Relationships at a glance
 
@@ -166,7 +166,7 @@ Authentication material for moderators: exactly one salted Argon2id password has
 
 ## Entity 6: Investigation notes
 
-Internal observations or findings recorded by a moderator while investigating a report. Notes are attached to a report and are not visible through public or unauthenticated endpoints once API support exists.
+Internal observations or findings recorded by a moderator while investigating a report. Notes are attached to a report and are available only through authenticated endpoints under `/api/v1`.
 
 | Field | Type | Required | Example | Notes |
 |---|---|---|---|---|
@@ -180,7 +180,7 @@ Internal observations or findings recorded by a moderator while investigating a 
 - `report_id` and `moderator_id` must reference existing records.
 - `content` must contain non-whitespace text; empty and whitespace-only values are rejected by the database.
 - There is no `updated_at` field: a note is a historical record with a single creation timestamp.
-- Notes are append-only in the application layer: the planned note service and API will expose no update or delete methods, and notes must not be silently overwritten. This is not database-level immutability; privileged database operators can still modify or delete rows directly.
+- Notes are append-only in the application layer: the note service and API expose no update or delete methods, and notes are never silently overwritten. The API creates a note under the authenticated moderator and returns it; this is not database-level immutability, so privileged database operators can still modify or delete rows directly.
 - Index `ix_investigation_notes_report_id_created_at_id` on `(report_id, created_at, id)` supports chronological listing of a report's notes.
 
 ---
@@ -206,7 +206,7 @@ Structured references to evidence relevant to a report. The `reference` column s
 - `evidence_type` must be one of the allowed values, enforced by a database CHECK constraint.
 - `reference` and `description` must contain non-whitespace text; empty and whitespace-only values are rejected by the database.
 - `reference` stores a reference, not binary evidence. File uploads, object storage, screenshot processing, automatic URL fetching and external crawling are out of scope; references and descriptions are untrusted input, are not rendered as trusted HTML, and must not be logged if sensitive.
-- Evidence records are append-only in the application layer: the planned evidence service and API will expose no update or delete operations. The schema does not block direct `UPDATE` or `DELETE` by privileged database operators.
+- Evidence records are append-only in the application layer: the evidence service and API expose no update or delete operations. The API stores references and descriptions as untrusted text and never fetches, resolves or previews them; the schema does not block direct `UPDATE` or `DELETE` by privileged database operators.
 - Index `ix_report_evidence_report_id_created_at_id` on `(report_id, created_at, id)` supports chronological listing of a report's evidence.
 
 ---
@@ -239,7 +239,7 @@ A container for one or more related reports. A case is not itself a moderation d
 
 **Constraints and indexes:**
 - `title` must contain non-whitespace text; empty and whitespace-only values are rejected by the database.
-- `description` may be `NULL`; empty and whitespace-only strings are rejected by a database CHECK constraint (`description IS NULL OR length(trim(description)) > 0`). API validation in a later part must agree with this rule.
+- `description` may be `NULL`; empty and whitespace-only strings are rejected by a database CHECK constraint (`description IS NULL OR length(trim(description)) > 0`), and the case creation schema applies the same rule.
 - `status` and `priority` must be one of their allowed values, enforced by database CHECK constraints; both columns are `NOT NULL` with database defaults `open` and `normal`.
 - `assigned_moderator_id` and `created_by_moderator_id` must reference existing moderators when present/required. The database does not check whether a moderator is active; that is a service rule for later parts.
 - Index `ix_investigation_cases_assigned_moderator_id` on `assigned_moderator_id` supports queries for cases assigned to a particular moderator.
@@ -302,8 +302,8 @@ Creating a case never automatically associates a report; report association is a
 - `event_type` must be one of the allowed values, enforced by a database CHECK constraint.
 - `details` is required and stored with portable SQLAlchemy `JSON` (`JSON` on PostgreSQL, JSON-backed text on SQLite). The type uses `none_as_null=True`, so a Python `None` is bound as SQL `NULL` and rejected by the `NOT NULL` constraint; an empty object is distinct from SQL `NULL`.
 - Event details must be a JSON object, not a scalar or array, and must follow the per-type schema above. The database JSON type does not guarantee object shape on both supported databases, so `case_management_service` constructs every details object itself and validates its shape.
-- Events are append-only in the application layer: no endpoint or service method may update or delete an event, and no client-supplied actor ID is accepted once the API exists. The schema does not provide database-level immutability; privileged database operators can still modify or delete rows directly.
-- `case_management_service` creates the corresponding event for every successful case mutation in the same caller-owned transaction; no-op operations and rejected requests create no event. If event creation fails, the caller rolls back and the mutation is undone. The event's actor identity comes from the explicit actor moderator ID passed to the service, which Part 4 will derive from the authenticated request.
+- Events are append-only in the application layer: no endpoint or service method updates or deletes an event, and no client-supplied actor ID is accepted. Event creation is not exposed as an API endpoint. The schema does not provide database-level immutability; privileged database operators can still modify or delete rows directly.
+- `case_management_service` creates the corresponding event for every successful case mutation in the same caller-owned transaction; no-op operations and rejected requests create no event. If event creation fails, the request boundary rolls back so the mutation and event are undone together. The event's actor identity is the explicit actor moderator ID passed to the service, which the API derives only from the authenticated moderator.
 - Notes and evidence have their own records and timestamps; their full content is not duplicated in case events.
 - Index `ix_case_events_case_id_created_at_id` on `(case_id, created_at, id)` supports deterministic chronological history queries.
 
@@ -363,6 +363,6 @@ These rules remain enforced by application services, because they depend on work
 - Only active moderators may receive assignments or record actions.
 - Report transitions: only `pending` reports can be assigned, only the assigned moderator can decide, only `under_review` reports accept a decision.
 - Action history is append-only: the service offers no update or delete operations.
-- Investigation notes and evidence references are append-only through the planned services/API (no edit or delete operations) and must not be visible through public or unauthenticated endpoints.
-- Case management (Sprint 6 Part 3, `case_management_service`): only active moderators may act or be assigned; explicit status transitions only; same-status/same-priority, repeated assignment and repeated unassignment are no-ops; a case cannot be resolved or closed without at least one associated report; duplicate report associations and invalid transitions are rejected; regular moderators cannot assign to another moderator or take over/reassign another's case, while senior moderators and administrators can; no report removal or transfer is supported.
+- Investigation notes and evidence references are append-only through the implemented services and API (no edit or delete operations) and are not visible through public or unauthenticated endpoints.
+- Case management (Sprint 6 Parts 3–4, `case_management_service` and the `/api/v1/cases` routes): only active moderators may act or be assigned; explicit status transitions only; same-status/same-priority, repeated assignment and repeated unassignment are no-ops; a case cannot be resolved or closed without at least one associated report; duplicate report associations and invalid transitions are rejected; regular moderators cannot assign to another moderator or take over/reassign another's case, while senior moderators and administrators can; no report removal or transfer is supported. The API derives every actor from the authenticated moderator and does not duplicate the service's authorization rules.
 - Case audit history: every successful case-management mutation creates the matching `case_event` in the same caller-owned transaction using the explicit actor moderator ID; rejected and no-op operations create none. Services never commit, roll back or close the caller's session, so if event creation fails the caller rolls back the mutation and event together. No service or endpoint updates or deletes case events.
