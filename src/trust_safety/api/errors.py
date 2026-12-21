@@ -26,10 +26,12 @@ from trust_safety.services.case_management_service import (
 from trust_safety.services.investigation_note_service import (
     InvestigationNoteError,
     InvalidInvestigationNoteError,
+    NoteModeratorNotFoundError,
     NoteNotFoundError,
     NoteReportNotFoundError,
 )
 from trust_safety.services.report_evidence_service import (
+    EvidenceModeratorNotFoundError,
     EvidenceNotFoundError,
     EvidenceReportNotFoundError,
     InvalidReportEvidenceError,
@@ -47,9 +49,11 @@ SERVICE_ERROR_STATUS: dict[type[Exception], int] = {
     CaseAuthorizationError: 403,
     NoteReportNotFoundError: 404,
     NoteNotFoundError: 404,
+    NoteModeratorNotFoundError: 404,
     InvalidInvestigationNoteError: 409,
     EvidenceReportNotFoundError: 404,
     EvidenceNotFoundError: 404,
+    EvidenceModeratorNotFoundError: 404,
     InvalidReportEvidenceError: 409,
 }
 
