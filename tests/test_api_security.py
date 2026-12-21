@@ -64,6 +64,17 @@ PROTECTED_ROUTE_TEMPLATES = {
     "/api/v1/reports",
     "/api/v1/reports/{report_id}",
     "/api/v1/reports/{report_id}/moderation",
+    "/api/v1/reports/{report_id}/notes",
+    "/api/v1/notes/{note_id}",
+    "/api/v1/reports/{report_id}/evidence",
+    "/api/v1/evidence/{evidence_id}",
+    "/api/v1/cases",
+    "/api/v1/cases/{case_id}",
+    "/api/v1/cases/{case_id}/reports",
+    "/api/v1/cases/{case_id}/assignment",
+    "/api/v1/cases/{case_id}/status",
+    "/api/v1/cases/{case_id}/priority",
+    "/api/v1/cases/{case_id}/events",
 }
 PUBLIC_ROUTE_TEMPLATES = {"/health", "/api/v1/auth/token"}
 HEALTH_PATH = "/health"
@@ -102,6 +113,9 @@ def concrete_url(route_template):
         route_template.replace("{user_id}", "1001")
         .replace("{moderator_id}", "2001")
         .replace("{report_id}", "5001")
+        .replace("{case_id}", "6001")
+        .replace("{note_id}", "9001")
+        .replace("{evidence_id}", "9001")
     )
 
 

@@ -298,9 +298,48 @@ class ApiContractTests(ApiTestCase):
         "/api/v1/reports",
         "/api/v1/reports/{report_id}",
         MODERATION_PATH,
+        "/api/v1/reports/{report_id}/notes",
+        "/api/v1/notes/{note_id}",
+        "/api/v1/reports/{report_id}/evidence",
+        "/api/v1/evidence/{evidence_id}",
+        "/api/v1/cases",
+        "/api/v1/cases/{case_id}",
+        "/api/v1/cases/{case_id}/reports",
+        "/api/v1/cases/{case_id}/assignment",
+        "/api/v1/cases/{case_id}/status",
+        "/api/v1/cases/{case_id}/priority",
+        "/api/v1/cases/{case_id}/events",
+    }
+    EXPECTED_METHODS = {
+        "/health": {"get"},
+        LOGIN_PATH: {"post"},
+        "/api/v1/users": {"get"},
+        "/api/v1/users/{user_id}": {"get"},
+        "/api/v1/users/{user_id}/reports": {"get"},
+        "/api/v1/users/{user_id}/moderation-actions": {"get"},
+        "/api/v1/moderators": {"get"},
+        "/api/v1/moderators/{moderator_id}": {"get"},
+        "/api/v1/reports": {"get"},
+        "/api/v1/reports/{report_id}": {"get"},
+        MODERATION_PATH: {"post"},
+        "/api/v1/reports/{report_id}/notes": {"get", "post"},
+        "/api/v1/notes/{note_id}": {"get"},
+        "/api/v1/reports/{report_id}/evidence": {"get", "post"},
+        "/api/v1/evidence/{evidence_id}": {"get"},
+        "/api/v1/cases": {"get", "post"},
+        "/api/v1/cases/{case_id}": {"get"},
+        "/api/v1/cases/{case_id}/reports": {"post"},
+        "/api/v1/cases/{case_id}/assignment": {"delete", "patch"},
+        "/api/v1/cases/{case_id}/status": {"patch"},
+        "/api/v1/cases/{case_id}/priority": {"patch"},
+        "/api/v1/cases/{case_id}/events": {"get"},
+    }
+    READ_PATHS = {
+        path for path, methods in EXPECTED_METHODS.items() if "get" in methods
     }
     EXPECTED_TAGS = {"Health", "Authentication", "Users", "Moderators",
-                     "Reports", "Moderation Actions", "Moderation"}
+                     "Reports", "Moderation Actions", "Moderation",
+                     "Investigation", "Cases"}
     HTTP_METHODS = {
         "get", "put", "post", "delete", "options", "head", "patch", "trace",
     }
@@ -328,21 +367,15 @@ class ApiContractTests(ApiTestCase):
         }
         self.assertEqual(tags, self.EXPECTED_TAGS)
 
-    def test_only_login_and_moderation_endpoints_accept_writes(self):
+    def test_only_documented_methods_are_exposed(self):
         paths = self.schema()["paths"]
-        write_paths = {self.MODERATION_PATH, self.LOGIN_PATH}
         for path, item in paths.items():
             methods = {key for key in item if key in self.HTTP_METHODS}
-            expected = {"post"} if path in write_paths else {"get"}
-            self.assertEqual(methods, expected, path)
+            self.assertEqual(methods, self.EXPECTED_METHODS[path], path)
 
-    def test_existing_read_endpoints_remain_registered(self):
+    def test_every_documented_read_endpoint_is_registered(self):
         paths = self.schema()["paths"]
-        read_paths = self.EXPECTED_PATHS - {
-            self.MODERATION_PATH,
-            self.LOGIN_PATH,
-        }
-        for path in read_paths:
+        for path in self.READ_PATHS:
             self.assertIn("get", paths[path], path)
 
     def test_moderation_operation_documents_request_and_response(self):
