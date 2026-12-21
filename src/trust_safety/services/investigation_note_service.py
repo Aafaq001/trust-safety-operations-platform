@@ -29,6 +29,10 @@ class NoteReportNotFoundError(InvestigationNoteError):
     """Raised when the target report does not exist."""
 
 
+class NoteNotFoundError(InvestigationNoteError):
+    """Raised when the requested investigation note does not exist."""
+
+
 class NoteModeratorNotFoundError(InvestigationNoteError):
     """Raised when the author moderator does not exist."""
 
@@ -77,6 +81,18 @@ def create_investigation_note(
         created_at=datetime.now(timezone.utc),
     )
     return investigation_note_repository.create_investigation_note(session, note)
+
+
+def get_investigation_note(
+    session: Session, note_id: int
+) -> InvestigationNote:
+    """Return one note or raise :class:`NoteNotFoundError`."""
+    if isinstance(note_id, bool) or not isinstance(note_id, int):
+        raise InvalidInvestigationNoteError("note_id must be an integer.")
+    note = investigation_note_repository.get_note_by_id(session, note_id)
+    if note is None:
+        raise NoteNotFoundError(f"Note {note_id} does not exist.")
+    return note
 
 
 def get_notes_for_report(

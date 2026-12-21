@@ -33,6 +33,10 @@ class EvidenceReportNotFoundError(ReportEvidenceError):
     """Raised when the target report does not exist."""
 
 
+class EvidenceNotFoundError(ReportEvidenceError):
+    """Raised when the requested evidence record does not exist."""
+
+
 class EvidenceModeratorNotFoundError(ReportEvidenceError):
     """Raised when the submitting moderator does not exist."""
 
@@ -95,6 +99,22 @@ def create_report_evidence(
         created_at=datetime.now(timezone.utc),
     )
     return report_evidence_repository.create_report_evidence(session, evidence)
+
+
+def get_report_evidence(
+    session: Session, evidence_id: int
+) -> ReportEvidence:
+    """Return one evidence record or raise :class:`EvidenceNotFoundError`."""
+    if isinstance(evidence_id, bool) or not isinstance(evidence_id, int):
+        raise InvalidReportEvidenceError("evidence_id must be an integer.")
+    evidence = report_evidence_repository.get_evidence_by_id(
+        session, evidence_id
+    )
+    if evidence is None:
+        raise EvidenceNotFoundError(
+            f"Evidence {evidence_id} does not exist."
+        )
+    return evidence
 
 
 def get_evidence_for_report(
