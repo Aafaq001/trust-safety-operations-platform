@@ -23,6 +23,7 @@ Implemented so far:
 - REST API (v1) for users, moderators, reports, moderation history, investigation notes, evidence references and investigation cases, protected by bearer-token authentication
 - Moderation workflow write endpoint (`POST /api/v1/reports/{report_id}/moderation`) that reuses the transactional workflow service and derives the acting moderator from the access token
 - Investigation and case-management endpoints for notes, evidence, case creation, report association, assignment, status, priority and append-only event history
+- Security and transaction-integrity regression coverage for authentication, actor attribution, mass assignment, input validation, evidence safety, error disclosure and all six multi-step case operations
 - Moderator credential storage: one Argon2 password hash per moderator in a separate table, provisioned through a CLI setup command (no plaintext passwords stored or seeded)
 - Moderator login endpoint (`POST /api/v1/auth/token`): verifies the stored Argon2 hash and returns a signed, 30-minute JWT bearer token; every `/api/v1` read endpoint and the moderation endpoint require that token
 
@@ -61,7 +62,7 @@ trust-safety-operations-platform/
 │
 ├── data/
 │   └── seed/            Synthetic starting data (users, reports, moderators)
-├── docs/                Product brief and data dictionary
+├── docs/                Product brief, data dictionary and investigation/case guarantees
 ├── src/
 │   └── trust_safety/
 │       ├── api/         FastAPI app factory, session dependency and routes
@@ -337,7 +338,9 @@ rejected as an unexpected field with `422`.
 These endpoints reuse the Sprint 6 services; the routes validate HTTP shape,
 authenticate the moderator and commit the request's transaction, but they do
 not reimplement business rules. Every endpoint requires an active moderator's
-bearer token, just like the existing API.
+bearer token, just like the existing API. The implemented security, atomicity
+and append-only guarantees, including their limits, are documented in
+[docs/investigation_and_case_management.md](docs/investigation_and_case_management.md#security-and-transaction-guarantees).
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -962,7 +965,15 @@ The investigation and case-management suites live in
 `tests/test_report_evidence_repository.py`,
 `tests/test_report_evidence_service.py` and
 `tests/test_investigation_schema.py`, with their HTTP coverage in
-`tests/test_investigation_api.py` and `tests/test_case_api.py`. The opt-in live PostgreSQL suites in
+`tests/test_investigation_api.py` and `tests/test_case_api.py`. The Part 5
+regression suites add 24 tests (18 security, 6 transaction integrity) in
+`tests/test_api_security_regressions.py` and
+`tests/test_api_transaction_integrity.py`, sharing helpers in
+`tests/case_regression_support.py`. They cover stale identities, query/header
+impersonation, mass assignment, path and type validation, evidence safety,
+generic error disclosure, commit-once behavior, all six case rollback paths,
+state-write failures, unique-constraint races and request-session recovery.
+The opt-in live PostgreSQL suites in
 `tests/test_postgresql_integration.py` also cover case lifecycle events,
 unique report-to-case association, foreign keys, JSON details, UTC timestamps
 and atomic rollback when `TRUST_SAFETY_TEST_POSTGRESQL_URL` is set.
@@ -1029,6 +1040,21 @@ Screenshots will be added when the frontend is available.
 
 ## Project Status
 
+Sprint 6, Part 5 (Authorization, Transaction Integrity, and Security):
+security and correctness regression hardening for the existing investigation
+and case backend, with no new product functionality. Adds 24 tests covering
+stale identities, impersonation attempts, the full assignment-target role
+matrix, mass assignment, positive-ID validation, nested/wrong input types,
+evidence safety, generic `500` disclosure across every new operation,
+commit-once request boundaries, rollback of all six multi-step case
+operations, state-write failures, unique-association races and session
+recovery. Documents the guarantees and their limits in
+[docs/investigation_and_case_management.md](docs/investigation_and_case_management.md#security-and-transaction-guarantees)
+and corrects one stale transaction-ownership docstring. No model, migration,
+dependency, router, service, schema or seed changes. The full SQLite suite
+passes with 791 tests and 7 opt-in PostgreSQL skips, normally and with
+deprecation warnings as errors.
+
 Sprint 6, Part 4 (Investigation and Case Management API): authenticated FastAPI
 endpoints for investigation notes, report evidence, case creation and reads,
 case-report association, assignment and unassignment, status and priority
@@ -1038,8 +1064,8 @@ exceptions map to 401/403/404/409/422/500; and successful mutations commit at
 the request boundary so their events persist atomically. Covered by
 `tests/test_investigation_api.py` and `tests/test_case_api.py` (80 new HTTP
 tests) plus updated OpenAPI and route-protection sweeps; the full SQLite suite
-passes with 765 tests and 7 opt-in PostgreSQL skips. No model, migration,
-frontend or moderation-workflow changes.
+passes with 767 tests and 7 opt-in PostgreSQL skips after the error-mapping
+correction. No model, migration, frontend or moderation-workflow changes.
 
 Sprint 6, Part 3 (Case Management Services): database-backed case-management
 service layer in `src/trust_safety/services/case_management_service.py` with

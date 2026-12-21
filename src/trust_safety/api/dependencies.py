@@ -1,9 +1,11 @@
 """Request-scoped dependencies: database session and authenticated moderator.
 
 ``get_session`` manages session lifecycle only: one session per request,
-closed when the request finishes or raises. It never commits or rolls back;
-transaction boundaries belong to the services (``workflow_service.process_report``
-owns its own).
+closed when the request finishes or raises. It never commits or rolls back.
+The investigation and case routes own the request-level transaction and commit
+once after a successful mutation; services and repositories never commit,
+roll back or close the caller's session. The existing moderation workflow
+retains its own internal transaction ownership.
 
 ``get_current_moderator`` turns the bearer access token into an active
 ``Moderator`` row. HTTP bearer authentication is documented in OpenAPI with
