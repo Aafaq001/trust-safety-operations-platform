@@ -20,6 +20,13 @@ htmlcov/
 # Local SQLite databases
 *.db
 
+# Frontend dependencies and build output
+node_modules/
+frontend/dist/
+frontend/coverage/
+.vite/
+*.tsbuildinfo
+
 # IDE settings
 .vscode/
 .idea/
