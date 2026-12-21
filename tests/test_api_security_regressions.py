@@ -203,9 +203,13 @@ class IdentityClaimTests(SecurityRegressionTestCase):
         params = {"actor_moderator_id": 2002, "moderator_id": 2002}
 
         case = self.create_case(params=params, headers=headers)
-        self.assertEqual(
-            self.add_report(case["id"], client=self.client).status_code, 201
+        association = self.client.post(
+            f"{case_url(case['id'])}/reports",
+            json={"report_id": 5001},
+            params=params,
+            headers=headers,
         )
+        self.assertEqual(association.status_code, 201, association.text)
         self.assertEqual(
             self.assign(case["id"], 2001, params=params, headers=headers).status_code,
             200,
@@ -252,7 +256,7 @@ class IdentityClaimTests(SecurityRegressionTestCase):
 
 class TargetAuthorizationTests(SecurityRegressionTestCase):
     def test_inactive_and_missing_targets_are_rejected_for_every_role(self):
-        for actor_id in (2001, 2002, 2003):
+        for actor_id in (2001, 2002, 2003, 2005):
             client = self.client_for(actor_id)
             inactive_case = self.create_case()
             with self.subTest(actor_id=actor_id, target="inactive"):
