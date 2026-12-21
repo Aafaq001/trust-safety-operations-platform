@@ -29,40 +29,51 @@ The result is moderation that is slow, hard to defend and hard to improve.
 
 ## 4. Core Features
 
-- **User management:** View an account's profile, current status, and full warning, suspension and ban history.
-- **Report management:** Receive reports with category, severity, description and status; filter and prioritize them.
-- **Case management:** Turn reports into tracked cases, assign them to moderators, record investigation notes, and track status and resolution time.
-- **Moderation actions:** Apply warnings, suspensions and bans with an explicit reason, linked to the report and case that justified them.
-- **Audit logs:** A chronological, immutable record of every significant action and who took it.
+Implemented capabilities:
+
+- **User and moderation history:** View an account's profile, current status and warning, suspension and ban history. Full account administration is not implemented.
+- **Report management:** Receive reports with category, severity, description and status; list reports, filter them by status and view reports for a user.
+- **Moderation actions:** Apply warnings, suspensions, bans or dismissals with an explicit reason, linked to the report and recorded as an append-only action history. Report assignment happens as part of the same moderation workflow.
+- **Investigation notes:** Attach append-only, moderator-authored notes to a report, with author identity taken from the authenticated moderator.
+- **Evidence references:** Attach append-only `url`, `text_reference` or `external_reference` records to a report. References are stored as untrusted text and are never fetched or resolved.
+- **Case management:** Group reports into tracked investigation cases, assign or unassign active moderators under role rules, move cases through permitted status transitions, change priority and read an append-only case event history. Cases are managed independently from report moderation decisions.
+- **Audit records:** Chronological, append-only moderation action history per user and case event history per case, each attributing every recorded action to a moderator.
+
+Planned capabilities (not implemented yet):
+
 - **Analytics:** Report volumes, category distribution, enforcement rates, repeat offenders and resolution times.
 - **AI assistance (later):** Help prioritize reports, surface similar past cases and draft summaries for human review. AI never takes the final decision.
+- **User management and account administration**, appeal workflows, notifications and broader frontend tooling.
 
-## 5. Initial MVP Scope
+## 5. Current MVP Scope
 
-The first functional version must let a moderator complete one full review cycle without leaving the system:
+The implemented backend lets a moderator complete a single-report review cycle and a multi-report investigation workflow without leaving the API:
 
 1. View users and their moderation history.
-2. View submitted reports.
-3. Review a single report in detail.
-4. Assign a report to a moderator.
-5. Record a moderation decision (with reason).
-6. View a user's moderation history after the decision.
+2. View submitted reports and review a single report in detail.
+3. Process a pending report through the moderation workflow: assign the acting moderator, record a decision with a reason and append the audit action atomically.
+4. View a user's moderation history after the decision.
+5. Create an investigation case, associate existing reports, record notes and evidence references, assign the case under role permissions, update status and priority, and read the complete event history.
 
-Postponed until after the MVP: analytics dashboards, AI assistance, appeals workflow, notifications, advanced role management, bulk actions, and anything beyond basic assignment and decision.
+Reports represent incoming allegations. Cases group one or more reports for investigation. Notes and evidence support the investigation of a report. Moderation actions record enforcement decisions on the report's reported user. Case operations do not change report status or moderation history, and moderation decisions do not change case status, priority, assignee, events, notes, evidence or report associations.
+
+Postponed until after the current backend scope: analytics dashboards, AI assistance, appeals workflow, notifications, advanced role management, bulk actions, a web frontend, and anything beyond basic assignment, decision, investigation and case management.
 
 ## 6. Technology Stack
 
-| Technology | Purpose |
-|---|---|
-| Python | Core backend programming |
-| FastAPI | REST API development |
-| PostgreSQL | Production-style relational database |
-| SQLAlchemy | Database modelling and integration |
-| pytest | Automated testing |
-| React | Frontend |
-| TypeScript | Type-safe frontend development |
-| Docker | Application packaging and deployment |
-| LLM APIs | AI moderation assistance (later milestone) |
+| Technology | Purpose | Status |
+|---|---|---|
+| Python | Core backend programming | In use |
+| FastAPI | REST API development | In use |
+| PostgreSQL | Production-style relational database | Supported runtime database; live verification is opt-in |
+| SQLite | Default local development and test database | In use |
+| SQLAlchemy | Database modelling and integration | In use |
+| Alembic | Versioned schema migrations | In use |
+| unittest | Automated testing | In use |
+| React | Frontend | Planned, not implemented |
+| TypeScript | Type-safe frontend development | Planned, not implemented |
+| Docker | Application packaging and deployment | Planned, not implemented |
+| LLM APIs | AI moderation assistance | Planned for a later milestone, not implemented |
 
 Technologies are introduced when the milestone that requires them begins, not before.
 

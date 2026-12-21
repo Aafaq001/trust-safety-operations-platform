@@ -24,15 +24,18 @@ Implemented so far:
 - Moderation workflow write endpoint (`POST /api/v1/reports/{report_id}/moderation`) that reuses the transactional workflow service and derives the acting moderator from the access token
 - Investigation and case-management endpoints for notes, evidence, case creation, report association, assignment, status, priority and append-only event history
 - Security and transaction-integrity regression coverage for authentication, actor attribution, mass assignment, input validation, evidence safety, error disclosure and all six multi-step case operations
+- End-to-end SQLite integration coverage for complete investigation/case workflows, role-based ownership, conflict and rollback recovery, constraints, and case-management/moderation independence across HTTP, services, repositories and the database
+- Opt-in live PostgreSQL API workflow tests for the investigation/case endpoints (skip when `TRUST_SAFETY_TEST_POSTGRESQL_URL` is unset)
 - Moderator credential storage: one Argon2 password hash per moderator in a separate table, provisioned through a CLI setup command (no plaintext passwords stored or seeded)
-- Moderator login endpoint (`POST /api/v1/auth/token`): verifies the stored Argon2 hash and returns a signed, 30-minute JWT bearer token; every `/api/v1` read endpoint and the moderation endpoint require that token
+- Moderator login endpoint (`POST /api/v1/auth/token`): verifies the stored Argon2 hash and returns a signed, 30-minute JWT bearer token; every other `/api/v1` endpoint requires that token
 
 Longer-term planned capabilities (not implemented yet):
 
 - User management and account administration
-- Expanded report and case management
+- Further report and case management enhancements
 - Moderation analytics
 - AI-assisted moderation
+- Web frontend
 
 ## Technology Stack
 
@@ -62,18 +65,18 @@ trust-safety-operations-platform/
 │
 ├── data/
 │   └── seed/            Synthetic starting data (users, reports, moderators)
-├── docs/                Product brief, data dictionary and investigation/case guarantees
+├── docs/                Product brief, data dictionary, PostgreSQL setup and investigation/case documentation
 ├── src/
 │   └── trust_safety/
-│       ├── api/         FastAPI app factory, session dependency and routes
+│       ├── api/         FastAPI app factory, session dependency, schemas and routes
 │       ├── auth/        Password hashing/verification and JWT token utilities
 │       ├── data_loader.py
 │       ├── db/          Database URL config, engine, session factory and ORM models
 │       ├── main.py      ASGI entry point exposing `app`
 │       ├── provisioning.py  CLI that sets a moderator's password hash
-│       ├── repositories/  Database access for users, moderators, credentials, reports, actions
+│       ├── repositories/  Database access for users, moderators, credentials, reports, actions, notes, evidence, cases and case events
 │       ├── seed_importer.py  One-time JSON seed import into the database
-│       └── services/    Assignment, decision, action-history and workflow rules
+│       └── services/    Moderation, authentication, investigation, evidence and case-management rules
 ├── migrations/          Alembic environment and versioned schema revisions
 ├── tests/               Automated tests
 ├── alembic.ini          Alembic config (database URL comes from env var)
@@ -338,9 +341,10 @@ rejected as an unexpected field with `422`.
 These endpoints reuse the Sprint 6 services; the routes validate HTTP shape,
 authenticate the moderator and commit the request's transaction, but they do
 not reimplement business rules. Every endpoint requires an active moderator's
-bearer token, just like the existing API. The implemented security, atomicity
-and append-only guarantees, including their limits, are documented in
-[docs/investigation_and_case_management.md](docs/investigation_and_case_management.md#security-and-transaction-guarantees).
+bearer token, just like the existing API. [docs/investigation_and_case_management.md](docs/investigation_and_case_management.md)
+documents the core concepts, case workflow rules, the full endpoint reference,
+a worked example, and the implemented security, atomicity and append-only
+guarantees with their limits.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -421,7 +425,7 @@ Each function takes a caller-supplied SQLAlchemy `Session`. The lower-level
 services and `case_management_service` read and write through the repositories,
 call `flush()` so violations surface immediately, and never `commit()`,
 `rollback()` or close the session — the caller decides whether to commit or
-roll back. The Part 4 API routes are that caller: a successful mutation is
+roll back. The API routes are that caller: a successful mutation is
 committed once at the request boundary. `workflow_service.process_report`
 remains the deliberate exception: it owns its transaction with
 `session.begin()` and commits or rolls it back, while session creation and
@@ -880,6 +884,17 @@ Require `Authorization: Bearer <access_token>` for an active moderator:
 - `GET /api/v1/reports`, `GET /api/v1/reports/{report_id}`
 - `POST /api/v1/reports/{report_id}/moderation` — derives the acting moderator
   from the token and rejects `moderator_id` in the request body with `422`
+- `POST`/`GET /api/v1/reports/{report_id}/notes`, `GET /api/v1/notes/{note_id}`,
+  `POST`/`GET /api/v1/reports/{report_id}/evidence`,
+  `GET /api/v1/evidence/{evidence_id}` — investigation notes and evidence
+  references
+- `POST`/`GET /api/v1/cases`, `GET /api/v1/cases/{case_id}`,
+  `POST /api/v1/cases/{case_id}/reports`,
+  `PATCH`/`DELETE /api/v1/cases/{case_id}/assignment`,
+  `PATCH /api/v1/cases/{case_id}/status`,
+  `PATCH /api/v1/cases/{case_id}/priority`,
+  `GET /api/v1/cases/{case_id}/events` — investigation cases, associations,
+  assignment, status, priority and event history
 
 Request example:
 
@@ -973,10 +988,29 @@ regression suites add 24 tests (18 security, 6 transaction integrity) in
 impersonation, mass assignment, path and type validation, evidence safety,
 generic error disclosure, commit-once behavior, all six case rollback paths,
 state-write failures, unique-constraint races and request-session recovery.
+
+The Part 6 integration suites add 9 tests:
+
+- `tests/test_investigation_case_workflows.py` (6 tests): complete case
+  lifecycle across HTTP, services, repositories and the database; all status
+  transitions and invalid transitions; multiple report associations and
+  uniqueness conflicts; multi-case ownership and role attribution; failed
+  request rollback and recovery; and SQLite foreign-key, unique and CHECK
+  constraints. Shared HTTP/snapshot helpers live in
+  `tests/workflow_integration_support.py`.
+- `tests/test_case_moderation_integration.py` (3 tests): investigation
+  followed by moderation, moderation followed by investigation, and two
+  reports in one case with distinct moderation outcomes, proving case and
+  moderation state stay independent.
+
 The opt-in live PostgreSQL suites in
 `tests/test_postgresql_integration.py` also cover case lifecycle events,
-unique report-to-case association, foreign keys, JSON details, UTC timestamps
-and atomic rollback when `TRUST_SAFETY_TEST_POSTGRESQL_URL` is set.
+unique report-to-case association, foreign keys, JSON details, UTC timestamps,
+atomic rollback, and three HTTP investigation/case workflows via
+`LivePostgreSQLApiWorkflowTests` when `TRUST_SAFETY_TEST_POSTGRESQL_URL` is
+set. With the variable unset, the module runs its 5 configuration tests and
+skips the 8 live classes (`OK (skipped=8)`); the live PostgreSQL additions are
+not claimed as live-verified in this environment.
 
 ## Manual security verification
 
@@ -1034,11 +1068,45 @@ state. The seed JSON files are never written by any workflow (verified with
 SHA-256 digests before and after). The transaction boundary itself is covered
 separately in `tests/test_workflow_service.py`.
 
+Sprint 6 Part 6 adds cross-layer integration coverage for the investigation and
+case workflows in `tests/test_investigation_case_workflows.py` and
+`tests/test_case_moderation_integration.py`. The tests drive the real FastAPI
+application and seeded SQLite database over HTTP, then verify persisted state
+with fresh SQLAlchemy sessions and the repositories: case state, report
+associations, notes, evidence, complete event timelines, and moderation action
+history. They cover every documented case status transition, role-based
+ownership and assignment limits, duplicate/cross-case association conflicts,
+constraint enforcement, injected event-write failure with full rollback and
+retry recovery, and independence between case management and report moderation
+in both orders. The only simulation is the deliberate injected failure used to
+prove rollback; the opt-in live PostgreSQL variants use the same HTTP workflows
+against a disposable database when `TRUST_SAFETY_TEST_POSTGRESQL_URL` is set.
+See [docs/investigation_and_case_management.md](docs/investigation_and_case_management.md)
+and [docs/postgresql_setup.md](docs/postgresql_setup.md).
+
 ## Screenshots
 
 Screenshots will be added when the frontend is available.
 
 ## Project Status
+
+Sprint 6, Part 6 (Integration Testing and Documentation): end-to-end integration
+coverage and completed backend documentation for the investigation and case
+management workflow. Adds `tests/test_investigation_case_workflows.py` (6
+workflow, role, constraint and recovery tests), shared helpers in
+`tests/workflow_integration_support.py`, `tests/test_case_moderation_integration.py`
+(3 cross-feature independence tests), and 3 opt-in HTTP workflow tests in
+`LivePostgreSQLApiWorkflowTests` inside `tests/test_postgresql_integration.py`.
+Updates [docs/investigation_and_case_management.md](docs/investigation_and_case_management.md),
+[docs/data_dictionary.md](docs/data_dictionary.md),
+[docs/product_brief.md](docs/product_brief.md),
+[docs/postgresql_setup.md](docs/postgresql_setup.md) and this README. No model,
+migration, production-code, dependency, authentication, seed, moderation or
+endpoint changes were made. The full SQLite suite passes with 800 tests and 8
+opt-in PostgreSQL skips, normally and with deprecation warnings as errors.
+`TRUST_SAFETY_TEST_POSTGRESQL_URL` was unset, so the Part 6 PostgreSQL migration
+and API workflow tests are skip-verified only and not claimed as live-verified.
+Part 6 waits for mentor review before Sprint 6 is considered complete.
 
 Sprint 6, Part 5 (Authorization, Transaction Integrity, and Security):
 security and correctness regression hardening for the existing investigation

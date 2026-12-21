@@ -16,9 +16,18 @@ The live integration tests are destructive: they downgrade and recreate the
 schema and truncate application tables. Only ever point them at a dedicated
 database that contains nothing you need to preserve.
 
-Verified environment: **PostgreSQL 18.7 hosted on Neon** using a disposable
-database, through SQLAlchemy's `postgresql` dialect and the `psycopg` (v3)
-driver. No other PostgreSQL version or provider has been tested.
+Verified environment (historical live runs, 2026-12-21): **PostgreSQL 18.7
+hosted on Neon** using a disposable database, through SQLAlchemy's
+`postgresql` dialect and the `psycopg` (v3) driver. No other PostgreSQL
+version or provider has been tested.
+
+Those recorded live runs used schema revision `0001_initial_schema` and
+predate Sprint 6. Sprint 6 adds migration `0002_investigation_case_schema`,
+investigation/case service tests, and HTTP API workflow tests to the opt-in
+PostgreSQL module. At the close of Sprint 6 Part 6,
+`TRUST_SAFETY_TEST_POSTGRESQL_URL` was unset in the development environment,
+so the new PostgreSQL schema and API tests were skip-verified only and are not
+claimed as live-verified against PostgreSQL.
 
 ## 2. Requirements
 
@@ -94,10 +103,16 @@ imports seed data automatically at startup.
 ## 4. Running Migrations
 
 Alembic configuration lives in `alembic.ini`, and `migrations/env.py` resolves
-the database URL through the same `get_database_url()` function. The initial
-revision is `0001_initial_schema`, which creates `users`, `moderators`,
-`moderator_credentials`, `reports`, and `moderation_actions` with their
-unique, foreign-key, and CHECK constraints.
+the database URL through the same `get_database_url()` function. Two revisions
+exist:
+
+- `0001_initial_schema` creates `users`, `moderators`,
+  `moderator_credentials`, `reports`, and `moderation_actions` with their
+  unique, foreign-key, and CHECK constraints.
+- `0002_investigation_case_schema` adds `investigation_notes`,
+  `report_evidence`, `investigation_cases`, `case_reports`, and `case_events`
+  with their foreign keys, unique constraints, indexes, and CHECK constraints,
+  without modifying the five original tables.
 
 From the repository root with the virtual environment active and
 `TRUST_SAFETY_DATABASE_URL` pointing at the disposable PostgreSQL database:
@@ -117,8 +132,8 @@ Destructive operation warning: `downgrade base` removes the application
 tables. Verify the active target database before running it and never run it
 against a database containing data you need to preserve.
 
-Recorded live results against PostgreSQL 18.7 (2026-12-21, disposable Neon
-database):
+Historical live results against PostgreSQL 18.7 (2026-12-21, disposable Neon
+database, recorded before revision `0002_investigation_case_schema` existed):
 
 | Command | Result |
 | --- | --- |
@@ -130,17 +145,24 @@ database):
 | `upgrade head` (after downgrade) | Exit 0; schema restored |
 | `current` (final) | `0001_initial_schema (head)` |
 
-The same upgrade, downgrade, repeat-upgrade, drift check, and CLI behavior is
-also covered by `tests/test_migrations.py` against temporary SQLite databases.
+The current head revision is `0002_investigation_case_schema`, which creates
+all ten application tables. The same upgrade, downgrade, repeat-upgrade,
+drift check, and CLI behavior against the current head is covered by
+`tests/test_migrations.py` against temporary SQLite databases, and by the
+opt-in `LivePostgreSQLAlembicMigrationTests` when
+`TRUST_SAFETY_TEST_POSTGRESQL_URL` is set. The current head has not been
+re-verified against a live PostgreSQL server in this environment.
 
 ## 5. PostgreSQL Integration Tests
 
 The live tests live in `tests/test_postgresql_integration.py`. When
-`TRUST_SAFETY_TEST_POSTGRESQL_URL` is unset, the six live test classes skip
-cleanly and the five configuration tests still run, so ordinary local test
-runs do not require PostgreSQL. A blank value or a URL without the
-`postgresql+psycopg://` prefix is rejected; error messages never echo the
-configured URL or credentials.
+`TRUST_SAFETY_TEST_POSTGRESQL_URL` is unset, the eight live test classes skip
+cleanly and the five configuration tests still run (`Ran 5 tests`,
+`OK (skipped=8)`), so ordinary local test runs do not require PostgreSQL.
+When the URL is set, the module contains 36 tests: 31 live tests across the
+eight live classes plus the 5 configuration tests. A blank value or a URL
+without the `postgresql+psycopg://` prefix is rejected; error messages never
+echo the configured URL or credentials.
 
 Run the live module against the disposable database:
 
@@ -151,13 +173,14 @@ python -m unittest discover -s tests -p "test_postgresql_integration.py" -v
 
 Destructive behavior: migration tests run `downgrade base` and `upgrade head`;
 schema tests reset the schema to Alembic head in `setUpClass` and truncate
-`moderation_actions`, `reports`, `moderator_credentials`, `moderators`, and
-`users` with `RESTART IDENTITY CASCADE` before each test and again through a
-per-test cleanup registered before test session cleanups (so sessions close
-first and truncation also runs when a test fails). `alembic_version` is never
-truncated. Cleanup runs inside `engine.begin()`, so
-it commits on success and rolls back on error. Each test is isolated and
-leaves no rows behind.
+`case_events`, `case_reports`, `report_evidence`, `investigation_notes`,
+`investigation_cases`, `moderation_actions`, `reports`,
+`moderator_credentials`, `moderators`, and `users` with
+`RESTART IDENTITY CASCADE` before each test and again through a per-test
+cleanup registered before test session cleanups (so sessions close first and
+truncation also runs when a test fails). `alembic_version` is never truncated.
+Cleanup runs inside `engine.begin()`, so it commits on success and rolls back
+on error. Each test is isolated and leaves no rows behind.
 
 Coverage:
 
@@ -171,10 +194,11 @@ Coverage:
   PostgreSQL URL; engine connects with the `postgresql` dialect and
   `psycopg` driver and executes `SELECT 1`; engine disposal releases pooled
   connections and the engine remains reusable.
-- `LivePostgreSQLAlembicMigrationTests` (4): `upgrade head` creates the
-  expected tables and revision; `current` reports `0001_initial_schema
-  (head)`; `check` reports no schema drift; repeated upgrade is idempotent
-  and `downgrade base` followed by `upgrade head` round-trips cleanly.
+- `LivePostgreSQLAlembicMigrationTests` (4): `upgrade head` creates all ten
+  expected tables and revision `0002_investigation_case_schema`; `current`
+  reports the head revision; `check` reports no schema drift; repeated upgrade
+  is idempotent and `downgrade base` followed by `upgrade head` round-trips
+  cleanly.
 - `LivePostgreSQLConstraintTests` (9): duplicate primary keys; duplicate
   usernames and emails; duplicate moderator credentials; invalid foreign keys
   across reports, credentials, and actions; self-reports; invalid report
@@ -189,20 +213,39 @@ Coverage:
   resolved report, assigned moderator, and exactly one moderation action with
   the reason and UTC timestamp; a simulated audit-write failure rolls back
   the report state, assignment, and action completely.
+- `LivePostgreSQLCaseManagementTests` (4): case lifecycle persists status,
+  priority, assignment, all six event types with JSON details, and UTC
+  timestamps; report association is unique across cases; case tables enforce
+  foreign keys and the event-type CHECK constraint; failed event or duplicate
+  association inserts roll back atomically.
 - `LivePostgreSQLTimestampTests` (2): `created_at` is stored as PostgreSQL
   `timestamp with time zone` and round-trips a non-UTC aware value to the same
   UTC instant; naive timestamps are rejected with a `StatementError` wrapping
   `ValueError` and are not persisted.
+- `LivePostgreSQLApiWorkflowTests` (3): the HTTP investigation/case workflow
+  persists case fields, associations, five event records with UTC timestamps,
+  notes and evidence, while leaving report moderation state untouched;
+  conflicts return 409 and a simulated event-write failure returns a generic
+  500 with all prior case state and events unchanged and retry succeeding; a
+  case with two reports stays independent from per-report moderation decisions
+  on its case state, events, associations, notes and evidence.
 
-Recorded live results against PostgreSQL 18.7 (2026-12-21, disposable Neon
-database):
+Historical recorded live results against PostgreSQL 18.7 (2026-12-21,
+disposable Neon database, recorded before Sprint 6 schema revision `0002` and
+before the case-management and API workflow classes were added):
 
-- Integration module: **29 tests run, 29 passed, 0 skipped** (24 live tests
-  plus 5 configuration tests).
+- Integration module at that time: **29 tests run, 29 passed, 0 skipped**
+  (24 live tests plus 5 configuration tests).
 - Final database state after the verification sequence: tables
   `alembic_version`, `moderation_actions`, `moderator_credentials`,
   `moderators`, `reports`, `users`; `alembic_version` = `0001_initial_schema`;
   zero rows in all five application tables.
+
+Current Sprint 6 status: `TRUST_SAFETY_TEST_POSTGRESQL_URL` is unset in this
+environment. The module's five configuration tests pass and the eight live
+classes skip. The updated migration head, truncation list, case-management
+tests, and API workflow tests have not been executed against live PostgreSQL
+here; they are implemented and their SQLite equivalents pass.
 
 ## 6. Running the Normal Test Suite
 
@@ -215,16 +258,19 @@ python -m unittest discover -s tests
 python -W error::DeprecationWarning -m unittest discover -s tests
 ```
 
-Without the live URL, the suite runs 448 tests with 6 class-level skip entries
-for the live PostgreSQL classes (`OK (skipped=6)`).
+With `TRUST_SAFETY_TEST_POSTGRESQL_URL` unset, the current SQLite suite runs
+800 tests with 8 class-level skip entries for the live PostgreSQL classes
+(`OK (skipped=8)`), both normally and with `-W error::DeprecationWarning`.
 
-When the live URL is set, the same full suite also runs the live PostgreSQL
-tests. Recorded live results against PostgreSQL 18.7 (2026-12-21, disposable
-Neon database):
+Historical live full-suite results against PostgreSQL 18.7 (2026-12-21,
+disposable Neon database, recorded before Sprint 6 revision `0002`):
 
 - Full suite, normal: **Ran 472 tests, OK** (0 failures, 0 errors, 0 skipped).
 - Full suite with `-W error::DeprecationWarning`: **Ran 472 tests, OK**.
 - `python -m pip check`: `No broken requirements found.`
+
+Those live full-suite counts are historical. The current full suite has not
+been run with the live PostgreSQL URL set in this environment.
 
 The normal SQLite behavior, default database configuration, and URL validation
 are unchanged.
@@ -232,8 +278,9 @@ are unchanged.
 ## 7. Verified PostgreSQL Compatibility
 
 The following behavior was executed and observed against PostgreSQL 18.7
-(Neon, disposable database) through SQLAlchemy's `postgresql` dialect and the
-`psycopg` driver:
+(Neon, disposable database) on 2026-12-21 through SQLAlchemy's `postgresql`
+dialect and the `psycopg` driver, before Sprint 6's second migration and
+investigation/case API tests:
 
 | Area | Verified behavior |
 | --- | --- |
@@ -249,13 +296,25 @@ The following behavior was executed and observed against PostgreSQL 18.7
 | Moderation workflow | Ban decision persists resolved report, assignment, and single action with reason and UTC timestamp; unchanged reports remain pending |
 | Rollback atomicity | Simulated audit-write failure rolls back report status, assignment, and action; session remains active; seed counts unchanged |
 | Timestamps | Stored as `timestamp with time zone`; aware values round-trip to same UTC instant; naive timestamps rejected and not persisted |
-| Final state | Schema at `0001_initial_schema`; all five application tables empty after verification |
+| Final state (historical) | Schema at `0001_initial_schema`; all five application tables empty after verification |
+
+Sprint 6 PostgreSQL coverage is implemented in
+`LivePostgreSQLCaseManagementTests` and `LivePostgreSQLApiWorkflowTests`, and
+the live Alembic class now targets `0002_investigation_case_schema` and all
+ten tables. Those additions were skip-verified only because
+`TRUST_SAFETY_TEST_POSTGRESQL_URL` was unset; their SQLite equivalents pass.
 
 ## 8. Limitations
 
 - Only PostgreSQL 18.7 on Neon has been tested. Other PostgreSQL major
   versions, other providers, self-hosted instances, and different TLS/proxy
   configurations are not verified.
+- The recorded live PostgreSQL runs were performed on schema revision
+  `0001_initial_schema`. Migration `0002_investigation_case_schema`, the
+  investigation/case tables, the case-management live tests, and the live HTTP
+  API workflow tests have not yet been verified against a live PostgreSQL
+  server; they were skip-verified only during Sprint 6 Part 6 because
+  `TRUST_SAFETY_TEST_POSTGRESQL_URL` was unset.
 - Live tests require a dedicated disposable database and network access; they
   are not part of the default SQLite-only run and are skipped when
   `TRUST_SAFETY_TEST_POSTGRESQL_URL` is unset.
