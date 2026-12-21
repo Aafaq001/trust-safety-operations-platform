@@ -27,10 +27,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from alembic import command  # noqa: E402
 from alembic.config import Config  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import inspect, select, text  # noqa: E402
 from sqlalchemy.engine import make_url  # noqa: E402
 from sqlalchemy.exc import IntegrityError, StatementError  # noqa: E402
 
+from api_support import TEST_JWT_SECRET, bearer_headers  # noqa: E402
 from repository_support import (  # noqa: E402
     CREATED_AT,
     case_event,
@@ -41,6 +43,8 @@ from repository_support import (  # noqa: E402
     table_counts,
     user,
 )
+from trust_safety.api.app import create_app  # noqa: E402
+from trust_safety.auth.token import JWT_SECRET_ENV  # noqa: E402
 from trust_safety.db.config import DATABASE_URL_ENV, get_database_url  # noqa: E402
 from trust_safety.db.database import (  # noqa: E402
     make_engine,
@@ -57,8 +61,12 @@ from trust_safety.db.models import (  # noqa: E402
     User,
 )
 from trust_safety.repositories import (  # noqa: E402
+    case_event_repository,
+    case_report_repository,
+    investigation_note_repository,
     moderation_action_repository,
     moderator_repository,
+    report_evidence_repository,
     report_repository,
     user_repository,
 )
@@ -1288,6 +1296,553 @@ class LivePostgreSQLTimestampTests(LivePostgreSQLSchemaTestCase):
 
         with self.Session() as fresh:
             self.assertIsNone(fresh.get(User, 1001))
+
+
+class LivePostgreSQLApiWorkflowTests(LivePostgreSQLSchemaTestCase):
+    """Opt-in HTTP/API workflows over the migrated PostgreSQL schema."""
+
+    def setUp(self):
+        super().setUp()
+        jwt_patcher = mock.patch.dict(
+            os.environ, {JWT_SECRET_ENV: TEST_JWT_SECRET}
+        )
+        jwt_patcher.start()
+        self.addCleanup(jwt_patcher.stop)
+
+        with self.Session() as session:
+            import_seed_data(session)
+            session.commit()
+
+        self.app = create_app(self.Session)
+        self.client = self.make_client(2001)
+
+    def make_client(self, moderator_id=None, **client_kwargs):
+        headers = (
+            bearer_headers(moderator_id)
+            if moderator_id is not None
+            else None
+        )
+        client = TestClient(self.app, headers=headers, **client_kwargs)
+        self.addCleanup(client.close)
+        return client
+
+    def create_case_over_http(self, client=None, **body):
+        payload = {
+            "title": "PostgreSQL HTTP workflow",
+            "description": "Case workflow exercised through the API.",
+            "priority": "normal",
+        }
+        payload.update(body)
+        response = (client or self.client).post(
+            "/api/v1/cases", json=payload
+        )
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json()
+
+    def assert_utc(self, value):
+        self.assertIsNotNone(value.tzinfo)
+        self.assertEqual(value.utcoffset().total_seconds(), 0)
+
+    def case_fields(self, case_id):
+        with self.Session() as fresh:
+            stored = get_case(fresh, case_id)
+            return (
+                stored.id,
+                stored.title,
+                stored.description,
+                stored.status,
+                stored.priority,
+                stored.assigned_moderator_id,
+                stored.created_by_moderator_id,
+                stored.created_at,
+                stored.updated_at,
+            )
+
+    def association_report_ids(self, case_id):
+        with self.Session() as fresh:
+            rows = case_report_repository.get_reports_for_case(fresh, case_id)
+            return [row.report_id for row in rows]
+
+    def event_snapshot(self, case_id):
+        with self.Session() as fresh:
+            events = case_event_repository.get_events_for_case(fresh, case_id)
+            return [
+                (
+                    event.id,
+                    event.case_id,
+                    event.moderator_id,
+                    event.event_type,
+                    dict(event.details),
+                    event.created_at,
+                )
+                for event in events
+            ]
+
+    def note_snapshot(self, report_id):
+        with self.Session() as fresh:
+            rows = investigation_note_repository.get_notes_for_report(
+                fresh, report_id
+            )
+            return [
+                (
+                    row.id,
+                    row.report_id,
+                    row.moderator_id,
+                    row.content,
+                    row.created_at,
+                )
+                for row in rows
+            ]
+
+    def evidence_snapshot(self, report_id):
+        with self.Session() as fresh:
+            rows = report_evidence_repository.get_evidence_for_report(
+                fresh, report_id
+            )
+            return [
+                (
+                    row.id,
+                    row.report_id,
+                    row.submitted_by_moderator_id,
+                    row.evidence_type,
+                    row.reference,
+                    row.description,
+                    row.created_at,
+                )
+                for row in rows
+            ]
+
+    def test_http_case_workflow_persists_state_events_and_utc_timestamps(self):
+        case = self.create_case_over_http(
+            title="PostgreSQL complete API workflow",
+            description="Full investigation workflow over HTTP.",
+            priority="normal",
+        )
+        case_id = case["id"]
+
+        association = self.client.post(
+            f"/api/v1/cases/{case_id}/reports", json={"report_id": 5001}
+        )
+        self.assertEqual(association.status_code, 201, association.text)
+        self.assertEqual(association.json()["added_by_moderator_id"], 2001)
+
+        note_response = self.client.post(
+            "/api/v1/reports/5001/notes",
+            json={"content": "PostgreSQL HTTP investigation note."},
+        )
+        self.assertEqual(note_response.status_code, 201, note_response.text)
+        note = note_response.json()
+
+        evidence_response = self.client.post(
+            "/api/v1/reports/5001/evidence",
+            json={
+                "evidence_type": "url",
+                "reference": "https://evidence.invalid/pg/report/5001",
+                "description": "PostgreSQL HTTP evidence reference.",
+            },
+        )
+        self.assertEqual(
+            evidence_response.status_code, 201, evidence_response.text
+        )
+        evidence = evidence_response.json()
+
+        for path, payload in (
+            (f"/api/v1/cases/{case_id}/assignment", {"target_moderator_id": 2001}),
+            (f"/api/v1/cases/{case_id}/status", {"status": "investigating"}),
+            (f"/api/v1/cases/{case_id}/priority", {"priority": "high"}),
+        ):
+            response = self.client.patch(path, json=payload)
+            self.assertEqual(response.status_code, 200, response.text)
+
+        with self.Session() as fresh:
+            stored = get_case(fresh, case_id)
+            self.assertEqual(stored.title, "PostgreSQL complete API workflow")
+            self.assertEqual(
+                stored.description, "Full investigation workflow over HTTP."
+            )
+            self.assertEqual(stored.status, "investigating")
+            self.assertEqual(stored.priority, "high")
+            self.assertEqual(stored.assigned_moderator_id, 2001)
+            self.assertEqual(stored.created_by_moderator_id, 2001)
+            for timestamp in (stored.created_at, stored.updated_at):
+                self.assert_utc(timestamp)
+            self.assertLessEqual(stored.created_at, stored.updated_at)
+
+            associations = case_report_repository.get_reports_for_case(
+                fresh, case_id
+            )
+            self.assertEqual(
+                [row.report_id for row in associations], [5001]
+            )
+            self.assertEqual(
+                associations[0].added_by_moderator_id, 2001
+            )
+            self.assert_utc(associations[0].added_at)
+
+            events = case_event_repository.get_events_for_case(fresh, case_id)
+            self.assertEqual(
+                [event.event_type for event in events],
+                [
+                    "case_created",
+                    "report_added",
+                    "case_assigned",
+                    "status_changed",
+                    "priority_changed",
+                ],
+            )
+            self.assertEqual(
+                [event.moderator_id for event in events], [2001] * 5
+            )
+            self.assertEqual(
+                [event.details for event in events],
+                [
+                    {
+                        "title": "PostgreSQL complete API workflow",
+                        "status": "open",
+                        "priority": "normal",
+                    },
+                    {"report_id": 5001},
+                    {
+                        "previous_assigned_moderator_id": None,
+                        "assigned_moderator_id": 2001,
+                    },
+                    {
+                        "previous_status": "open",
+                        "new_status": "investigating",
+                    },
+                    {
+                        "previous_priority": "normal",
+                        "new_priority": "high",
+                    },
+                ],
+            )
+            self.assertEqual(
+                [event.id for event in events],
+                sorted(event.id for event in events),
+            )
+            timestamps = [event.created_at for event in events]
+            self.assertEqual(timestamps, sorted(timestamps))
+            for event in events:
+                self.assertEqual(event.case_id, case_id)
+                self.assert_utc(event.created_at)
+
+            notes = investigation_note_repository.get_notes_for_report(
+                fresh, 5001
+            )
+            self.assertEqual(len(notes), 1)
+            self.assertEqual(notes[0].id, note["id"])
+            self.assertEqual(notes[0].moderator_id, 2001)
+            self.assertEqual(
+                notes[0].content, "PostgreSQL HTTP investigation note."
+            )
+            self.assert_utc(notes[0].created_at)
+
+            evidence_records = (
+                report_evidence_repository.get_evidence_for_report(fresh, 5001)
+            )
+            self.assertEqual(len(evidence_records), 1)
+            self.assertEqual(evidence_records[0].id, evidence["id"])
+            self.assertEqual(evidence_records[0].submitted_by_moderator_id, 2001)
+            self.assertEqual(
+                evidence_records[0].reference,
+                "https://evidence.invalid/pg/report/5001",
+            )
+            self.assert_utc(evidence_records[0].created_at)
+
+            stored_report = report_repository.get_report_by_id(fresh, 5001)
+            self.assertEqual(stored_report.status, "pending")
+            self.assertIsNone(stored_report.assigned_moderator_id)
+            self.assertEqual(
+                moderation_action_repository.list_actions(fresh), []
+            )
+
+        self.assertEqual(
+            self.client.get(f"/api/v1/cases/{case_id}").json()["status"],
+            "investigating",
+        )
+        api_events = self.client.get(
+            f"/api/v1/cases/{case_id}/events"
+        ).json()
+        self.assertEqual(
+            [event["event_type"] for event in api_events],
+            [
+                "case_created",
+                "report_added",
+                "case_assigned",
+                "status_changed",
+                "priority_changed",
+            ],
+        )
+        self.assertEqual(self.client.get("/api/v1/reports/5001/notes").json(), [note])
+        self.assertEqual(
+            self.client.get("/api/v1/reports/5001/evidence").json(), [evidence]
+        )
+        self.assertEqual(self.client.get("/api/v1/reports/5001").json()["status"], "pending")
+
+        before_case = self.case_fields(case_id)
+        before_events = self.event_snapshot(case_id)
+        for path, payload in (
+            (f"/api/v1/cases/{case_id}/assignment", {"target_moderator_id": 2001}),
+            (f"/api/v1/cases/{case_id}/status", {"status": "investigating"}),
+            (f"/api/v1/cases/{case_id}/priority", {"priority": "high"}),
+        ):
+            response = self.client.patch(path, json=payload)
+            self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.case_fields(case_id), before_case)
+        self.assertEqual(self.event_snapshot(case_id), before_events)
+
+    def test_http_conflicts_and_failed_request_roll_back_atomically(self):
+        case_a = self.create_case_over_http(title="PostgreSQL conflict case A")
+        case_b = self.create_case_over_http(title="PostgreSQL conflict case B")
+        case_a_id = case_a["id"]
+        case_b_id = case_b["id"]
+
+        linked = self.client.post(
+            f"/api/v1/cases/{case_a_id}/reports", json={"report_id": 5001}
+        )
+        self.assertEqual(linked.status_code, 201, linked.text)
+
+        duplicate = self.client.post(
+            f"/api/v1/cases/{case_a_id}/reports", json={"report_id": 5001}
+        )
+        self.assertEqual(duplicate.status_code, 409, duplicate.text)
+        cross_case = self.client.post(
+            f"/api/v1/cases/{case_b_id}/reports", json={"report_id": 5001}
+        )
+        self.assertEqual(cross_case.status_code, 409, cross_case.text)
+
+        self.assertEqual(self.association_report_ids(case_a_id), [5001])
+        self.assertEqual(self.association_report_ids(case_b_id), [])
+        case_a_before = self.case_fields(case_a_id)
+        case_b_before = self.case_fields(case_b_id)
+        events_a = self.event_snapshot(case_a_id)
+        events_b = self.event_snapshot(case_b_id)
+        self.assertEqual(
+            [event[3] for event in events_a], ["case_created", "report_added"]
+        )
+        self.assertEqual([event[3] for event in events_b], ["case_created"])
+        self.assertEqual(
+            self.client.get("/api/v1/reports/5001").json()["status"], "pending"
+        )
+
+        failing_client = self.make_client(2001, raise_server_exceptions=False)
+        sentinel = "simulated PostgreSQL event failure"
+        with mock.patch.object(
+            case_event_repository,
+            "create_case_event",
+            side_effect=RuntimeError(sentinel),
+        ):
+            response = failing_client.patch(
+                f"/api/v1/cases/{case_a_id}/status",
+                json={"status": "investigating"},
+            )
+        self.assertEqual(response.status_code, 500, response.text)
+        self.assertEqual(response.text, "Internal Server Error")
+        self.assertNotIn(sentinel, response.text)
+        self.assertEqual(self.association_report_ids(case_a_id), [5001])
+        self.assertEqual(self.association_report_ids(case_b_id), [])
+        self.assertEqual(self.case_fields(case_a_id), case_a_before)
+        self.assertEqual(self.case_fields(case_b_id), case_b_before)
+        self.assertEqual(self.event_snapshot(case_a_id), events_a)
+        self.assertEqual(self.event_snapshot(case_b_id), events_b)
+
+        recovered = self.client.patch(
+            f"/api/v1/cases/{case_a_id}/status",
+            json={"status": "investigating"},
+        )
+        self.assertEqual(recovered.status_code, 200, recovered.text)
+        self.assertEqual(recovered.json()["status"], "investigating")
+        recovered_events = self.event_snapshot(case_a_id)
+        self.assertEqual(recovered_events[: len(events_a)], events_a)
+        self.assertEqual(len(recovered_events), len(events_a) + 1)
+        self.assertEqual(recovered_events[-1][3], "status_changed")
+        self.assertEqual(
+            recovered_events[-1][4],
+            {"previous_status": "open", "new_status": "investigating"},
+        )
+        self.assert_utc(recovered_events[-1][5])
+
+    def test_http_case_and_moderation_workflows_keep_state_independent(self):
+        case = self.create_case_over_http(
+            title="PostgreSQL cross-feature case",
+            description="Case with two independently moderated reports.",
+            priority="normal",
+        )
+        case_id = case["id"]
+        for report_id in (5001, 5004):
+            associated = self.client.post(
+                f"/api/v1/cases/{case_id}/reports",
+                json={"report_id": report_id},
+            )
+            self.assertEqual(associated.status_code, 201, associated.text)
+            note = self.client.post(
+                f"/api/v1/reports/{report_id}/notes",
+                json={"content": f"PostgreSQL note for report {report_id}."},
+            )
+            self.assertEqual(note.status_code, 201, note.text)
+            evidence = self.client.post(
+                f"/api/v1/reports/{report_id}/evidence",
+                json={
+                    "evidence_type": "url",
+                    "reference": f"https://evidence.invalid/pg/report/{report_id}",
+                    "description": f"Reference for report {report_id}.",
+                },
+            )
+            self.assertEqual(evidence.status_code, 201, evidence.text)
+        assigned = self.client.patch(
+            f"/api/v1/cases/{case_id}/assignment",
+            json={"target_moderator_id": 2001},
+        )
+        self.assertEqual(assigned.status_code, 200, assigned.text)
+
+        before_case = self.case_fields(case_id)
+        before_events = self.event_snapshot(case_id)
+        before_associations = self.association_report_ids(case_id)
+        before_notes = {
+            report_id: self.note_snapshot(report_id)
+            for report_id in (5001, 5004)
+        }
+        before_evidence = {
+            report_id: self.evidence_snapshot(report_id)
+            for report_id in (5001, 5004)
+        }
+        with self.Session() as fresh:
+            before_reports = {
+                report_id: report_repository.get_report_by_id(fresh, report_id)
+                for report_id in (5001, 5004)
+            }
+            reported_user_5001 = before_reports[5001].reported_user_id
+            reported_user_5004 = before_reports[5004].reported_user_id
+            for stored_report in before_reports.values():
+                self.assertEqual(stored_report.status, "pending")
+                self.assertIsNone(stored_report.assigned_moderator_id)
+
+        self.assertEqual(before_associations, [5001, 5004])
+        self.assertEqual(
+            [event[3] for event in before_events],
+            [
+                "case_created",
+                "report_added",
+                "report_added",
+                "case_assigned",
+            ],
+        )
+
+        suspension = self.client.post(
+            "/api/v1/reports/5001/moderation",
+            json={
+                "decision": "suspension",
+                "reason": "PostgreSQL cross-feature suspension.",
+            },
+        )
+        self.assertEqual(suspension.status_code, 200, suspension.text)
+        suspension_payload = suspension.json()
+        self.assertEqual(suspension_payload["report"]["status"], "resolved")
+        self.assertEqual(
+            suspension_payload["report"]["assigned_moderator_id"], 2001
+        )
+        self.assertEqual(
+            suspension_payload["action"]["user_id"], reported_user_5001
+        )
+        self.assertEqual(suspension_payload["action"]["moderator_id"], 2001)
+        self.assertEqual(suspension_payload["action"]["report_id"], 5001)
+        self.assertEqual(suspension_payload["action"]["action"], "suspension")
+
+        dismissal = self.make_client(2005).post(
+            "/api/v1/reports/5004/moderation",
+            json={
+                "decision": "dismissal",
+                "reason": "PostgreSQL cross-feature dismissal.",
+            },
+        )
+        self.assertEqual(dismissal.status_code, 200, dismissal.text)
+        dismissal_payload = dismissal.json()
+        self.assertEqual(dismissal_payload["report"]["status"], "dismissed")
+        self.assertEqual(
+            dismissal_payload["report"]["assigned_moderator_id"], 2005
+        )
+        self.assertEqual(
+            dismissal_payload["action"]["user_id"], reported_user_5004
+        )
+        self.assertEqual(dismissal_payload["action"]["moderator_id"], 2005)
+        self.assertEqual(dismissal_payload["action"]["report_id"], 5004)
+        self.assertEqual(dismissal_payload["action"]["action"], "dismissal")
+
+        self.assertEqual(self.case_fields(case_id), before_case)
+        self.assertEqual(self.event_snapshot(case_id), before_events)
+        self.assertEqual(
+            self.association_report_ids(case_id), before_associations
+        )
+        self.assertEqual(self.note_snapshot(5001), before_notes[5001])
+        self.assertEqual(self.note_snapshot(5004), before_notes[5004])
+        self.assertEqual(self.evidence_snapshot(5001), before_evidence[5001])
+        self.assertEqual(self.evidence_snapshot(5004), before_evidence[5004])
+
+        with self.Session() as fresh:
+            report_5001 = report_repository.get_report_by_id(fresh, 5001)
+            report_5004 = report_repository.get_report_by_id(fresh, 5004)
+            self.assertEqual(report_5001.status, "resolved")
+            self.assertEqual(report_5001.assigned_moderator_id, 2001)
+            self.assertEqual(report_5004.status, "dismissed")
+            self.assertEqual(report_5004.assigned_moderator_id, 2005)
+
+            actions_5001 = moderation_action_repository.get_actions_for_user(
+                fresh, reported_user_5001
+            )
+            actions_5004 = moderation_action_repository.get_actions_for_user(
+                fresh, reported_user_5004
+            )
+            self.assertEqual(len(actions_5001), 1)
+            self.assertEqual(len(actions_5004), 1)
+            self.assertEqual(
+                actions_5001[0].id, suspension_payload["action"]["id"]
+            )
+            self.assertEqual(
+                actions_5004[0].id, dismissal_payload["action"]["id"]
+            )
+            self.assertEqual(actions_5001[0].action, "suspension")
+            self.assertEqual(actions_5004[0].action, "dismissal")
+            self.assert_utc(actions_5001[0].created_at)
+            self.assert_utc(actions_5004[0].created_at)
+            self.assertEqual(
+                len(moderation_action_repository.list_actions(fresh)), 2
+            )
+
+        api_case = self.client.get(f"/api/v1/cases/{case_id}").json()
+        self.assertEqual(api_case["status"], "open")
+        self.assertEqual(api_case["priority"], "normal")
+        self.assertEqual(api_case["assigned_moderator_id"], 2001)
+        api_events = self.client.get(
+            f"/api/v1/cases/{case_id}/events"
+        ).json()
+        self.assertEqual(
+            [event["id"] for event in api_events],
+            [event[0] for event in before_events],
+        )
+        self.assertEqual(
+            [event["event_type"] for event in api_events],
+            ["case_created", "report_added", "report_added", "case_assigned"],
+        )
+        self.assertEqual(
+            self.client.get("/api/v1/reports/5001").json(),
+            suspension_payload["report"],
+        )
+        self.assertEqual(
+            self.client.get("/api/v1/reports/5004").json(),
+            dismissal_payload["report"],
+        )
+        self.assertEqual(
+            self.client.get(
+                f"/api/v1/users/{reported_user_5001}/moderation-actions"
+            ).json(),
+            [suspension_payload["action"]],
+        )
+        self.assertEqual(
+            self.client.get(
+                f"/api/v1/users/{reported_user_5004}/moderation-actions"
+            ).json(),
+            [dismissal_payload["action"]],
+        )
 
 
 if __name__ == "__main__":
