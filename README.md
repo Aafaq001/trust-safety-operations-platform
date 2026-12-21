@@ -28,6 +28,7 @@ Implemented so far:
 - Opt-in live PostgreSQL API workflow tests for the investigation/case endpoints (skip when `TRUST_SAFETY_TEST_POSTGRESQL_URL` is unset)
 - Moderator credential storage: one Argon2 password hash per moderator in a separate table, provisioned through a CLI setup command (no plaintext passwords stored or seeded)
 - Moderator login endpoint (`POST /api/v1/auth/token`): verifies the stored Argon2 hash and returns a signed, 30-minute JWT bearer token; every other `/api/v1` endpoint requires that token
+- React + TypeScript operations dashboard shell with placeholder routes, centralized API base URL configuration, and routing/accessibility tests (no API calls or login UI yet)
 
 Longer-term planned capabilities (not implemented yet):
 
@@ -35,7 +36,7 @@ Longer-term planned capabilities (not implemented yet):
 - Further report and case management enhancements
 - Moderation analytics
 - AI-assisted moderation
-- Web frontend
+- Frontend API integration, authentication UI and operational workflows (Sprint 7 Parts 2–7)
 
 ## Technology Stack
 
@@ -51,11 +52,14 @@ In use:
 - `pwdlib` with Argon2id (password hashing and verification)
 - PyJWT (signed HS256 access tokens)
 - `unittest`
+- React 19, TypeScript and Vite 8 (frontend)
+- React Router 7 (client-side routing)
+- Vitest, jsdom and Testing Library (frontend tests)
+- ESLint (frontend linting)
 
 Planned (not implemented yet):
 
-- React
-- TypeScript
+- TanStack Query for frontend server-state management (Sprint 7 Part 2)
 - Docker
 
 ## Project Architecture
@@ -79,6 +83,18 @@ trust-safety-operations-platform/
 │       └── services/    Moderation, authentication, investigation, evidence and case-management rules
 ├── migrations/          Alembic environment and versioned schema revisions
 ├── tests/               Automated tests
+├── frontend/            React + TypeScript operations dashboard (Sprint 7)
+│   ├── src/
+│   │   ├── app/         App entry, router configuration and providers wrapper
+│   │   ├── components/  Layout components and UI primitives
+│   │   ├── pages/       Route-level placeholder pages
+│   │   ├── lib/         Centralized runtime configuration
+│   │   ├── styles/      Global stylesheet
+│   │   ├── test/        Vitest setup and routing/configuration tests
+│   │   ├── types/       Vite environment typings
+│   │   └── main.tsx     Browser bootstrap
+│   ├── .env.example     Frontend API base URL example (no secrets)
+│   └── package.json     Frontend scripts and dependencies
 ├── alembic.ini          Alembic config (database URL comes from env var)
 ├── .env.example         Required environment-variable names (no real secrets)
 ├── .gitignore
@@ -86,7 +102,7 @@ trust-safety-operations-platform/
 └── requirements.txt
 ```
 
-The `src` layout keeps importable application code out of the repository root, so tests and tooling can import the package without picking up unrelated files.
+The `src` layout keeps importable application code out of the repository root, so tests and tooling can import the package without picking up unrelated files. The separate `frontend/` application never imports Python modules and no frontend code lives inside `src/trust_safety/`.
 
 ## Installation
 
@@ -390,6 +406,109 @@ fetched, resolved or previewed. Case events are created only by successful
 service mutations; there is no endpoint to create, edit or delete an event.
 No database model, migration or moderation-workflow behavior changed in this
 API milestone.
+
+## Frontend development
+
+The `frontend/` directory contains the Sprint 7 React and TypeScript operations
+dashboard. Part 1 provides the application shell, client-side routing,
+centralized API base URL configuration and placeholder pages; it does not call
+the backend or implement authentication yet.
+
+### Frontend stack
+
+- React 19 and TypeScript with strict checking
+- Vite 8 for development and production builds
+- React Router 7 using `createBrowserRouter`
+- Plain CSS for a restrained internal-tool layout (no UI framework)
+- Vitest, jsdom and Testing Library for tests
+- ESLint with TypeScript, React Hooks and React Refresh rules
+
+### Frontend installation and commands
+
+From the repository root:
+
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+
+The development server prints its local URL (by default
+`http://localhost:5173`). The other commands are:
+
+| Command | Purpose |
+| --- | --- |
+| `npm run dev` | Start the Vite development server |
+| `npm run build` | Type-check and build production assets into `frontend/dist/` |
+| `npm run preview` | Preview the production build locally |
+| `npm run typecheck` | Run TypeScript in strict no-emit mode |
+| `npm run lint` | Run ESLint |
+| `npm test` | Run the Vitest test suite once |
+| `npm run test:watch` | Run Vitest in watch mode |
+
+`frontend/package-lock.json` is committed and should stay in sync with
+`package.json`. `node_modules/`, `frontend/dist/`, `frontend/coverage/` and
+local `.env` files are git-ignored; `.env.example` remains tracked.
+
+### Frontend configuration
+
+Copy `frontend/.env.example` to `frontend/.env` only when overriding the
+backend URL. The default already works with the local backend at
+`http://127.0.0.1:8000`:
+
+```text
+VITE_API_BASE_URL=http://127.0.0.1:8000
+```
+
+`frontend/src/lib/config.ts` reads `import.meta.env.VITE_API_BASE_URL`, trims
+whitespace, removes trailing slashes and exports one centralized
+`API_BASE_URL` constant for future API requests. Every `VITE_` variable is
+exposed to browser code, so never put secrets, JWT signing keys, passwords or
+private credentials in `.env` or `.env.example`.
+
+### Routes and application shell
+
+| Route | Page |
+| --- | --- |
+| `/` | Operations Dashboard |
+| `/reports` | Report Queue |
+| `/reports/:reportId` | Report Details |
+| `/investigations` | Investigation Workspace |
+| `/cases` | Case Management |
+| `/cases/:caseId` | Case Details |
+| `/moderation` | Moderation History |
+| `*` | Page Not Found |
+
+Every page renders inside `AppShell`, with a persistent sidebar
+(`Trust & Safety Operations`), a skip link to the main content, a semantic
+`<main>` landmark, keyboard-accessible `NavLink` navigation that exposes
+`aria-current="page"` on the active section, and a responsive layout for
+desktop and tablet widths. Detail routes keep their parent navigation link
+active.
+
+The pages are intentionally placeholders that state their feature is awaiting
+implementation. They do not fetch, mock or fabricate backend data; detail
+routes display only the URL parameter and explicitly state that no backend
+record is loaded.
+
+### Frontend and backend workflow
+
+1. Prepare and start the backend from the repository root as described in
+   [Authentication (development setup)](#authentication-development-setup):
+   set `TRUST_SAFETY_JWT_SECRET`, initialize and seed the database, provision a
+   moderator credential if needed, and run
+   `uvicorn trust_safety.main:app --app-dir src --reload`.
+2. In a second terminal run `cd frontend` and `npm run dev`, then open the Vite
+   URL. In Part 1 the frontend makes no API requests; `API_BASE_URL` and
+   `VITE_API_BASE_URL` are ready for Part 2.
+3. Run frontend checks from `frontend/` with `npm run typecheck`,
+   `npm run lint`, `npm test` and `npm run build`. Run backend tests with the
+   Python commands in [Running the tests](#running-the-tests). Neither test
+   suite requires the other side to be running.
+
+Frontend tests live in `frontend/src/test/` and use `createMemoryRouter` with
+the exported `appRoutes` from `frontend/src/app/router.tsx`, so they never
+depend on a running backend.
 
 ## Running the data layer
 
@@ -1012,6 +1131,10 @@ set. With the variable unset, the module runs its 5 configuration tests and
 skips the 8 live classes (`OK (skipped=8)`); the live PostgreSQL additions are
 not claimed as live-verified in this environment.
 
+Frontend tests run separately from `frontend/` with `npm test` (Vitest); see
+[Frontend development](#frontend-development). They use `createMemoryRouter`
+and do not require the Python backend.
+
 ## Manual security verification
 
 These are the results of following the setup in
@@ -1086,9 +1209,22 @@ and [docs/postgresql_setup.md](docs/postgresql_setup.md).
 
 ## Screenshots
 
-Screenshots will be added when the frontend is available.
+Screenshots will be added once the frontend workflows are implemented.
 
 ## Project Status
+
+Sprint 7, Part 1 (Frontend Architecture and Project Setup): added the
+`frontend/` React and TypeScript application built with Vite and React Router.
+It includes the operations shell (persistent sidebar, page header, skip link,
+semantic landmarks and responsive layout), placeholder pages for all seven
+routes plus Not Found, centralized `VITE_API_BASE_URL` configuration, strict
+TypeScript, ESLint, and 21 Vitest/Testing Library tests covering route
+rendering, sidebar clicks, keyboard navigation, `aria-current="page"`, Not
+Found recovery, configuration normalization and landmarks. No backend files,
+API requests, authentication, TanStack Query provider or unused feature
+directories were added. Frontend build, typecheck, lint and tests pass; the
+backend regression suite remains at 800 tests with 8 opt-in PostgreSQL skips.
+Part 1 awaits mentor review of the GitHub diff before Sprint 7 Part 2 begins.
 
 Sprint 6, Part 6 (Integration Testing and Documentation): end-to-end integration
 coverage and completed backend documentation for the investigation and case
@@ -1106,7 +1242,7 @@ endpoint changes were made. The full SQLite suite passes with 800 tests and 8
 opt-in PostgreSQL skips, normally and with deprecation warnings as errors.
 `TRUST_SAFETY_TEST_POSTGRESQL_URL` was unset, so the Part 6 PostgreSQL migration
 and API workflow tests are skip-verified only and not claimed as live-verified.
-Part 6 waits for mentor review before Sprint 6 is considered complete.
+Part 6 was reviewed and formally approved; Sprint 6 is complete.
 
 Sprint 6, Part 5 (Authorization, Transaction Integrity, and Security):
 security and correctness regression hardening for the existing investigation
