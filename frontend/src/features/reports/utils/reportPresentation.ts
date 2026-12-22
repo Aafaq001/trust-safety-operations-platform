@@ -1,3 +1,4 @@
+import { formatSafeTimestamp } from "../../../lib/format/timestamp";
 import type { ReportStatus } from "../types/report";
 
 export type BadgeTone = "neutral" | "info" | "warning" | "success" | "danger";
@@ -39,15 +40,6 @@ export function getSeverityPresentation(severity: string): {
   };
 }
 
-const timestampFormatter = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
-});
-
 export function formatTimestamp(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return value;
-  }
-  return timestampFormatter.format(date);
+  return formatSafeTimestamp(value);
 }

@@ -1,3 +1,11 @@
+import type {
+  CaseEvent,
+  InvestigationCase,
+} from "../features/cases/types/case";
+import type {
+  InvestigationNote,
+  ReportEvidence,
+} from "../features/investigation/types/investigation";
 import type { Report } from "../features/reports/types/report";
 import type { User } from "../features/users/types/user";
 
@@ -24,10 +32,77 @@ export const TEST_USER: User = {
   created_at: "2026-01-15T08:00:00Z",
 };
 
+export const TEST_INVESTIGATION_NOTE: InvestigationNote = {
+  id: 701,
+  report_id: 101,
+  moderator_id: 2001,
+  content: "Initial review confirms the reported thread.",
+  created_at: "2026-08-11T10:00:00Z",
+};
+
+export const TEST_REPORT_EVIDENCE: ReportEvidence = {
+  id: 801,
+  report_id: 101,
+  submitted_by_moderator_id: 2001,
+  evidence_type: "url",
+  reference: "https://example.com/evidence/1",
+  description: "Public post containing the reported message.",
+  created_at: "2026-08-11T10:30:00Z",
+};
+
+export const TEST_CASE: InvestigationCase = {
+  id: 456,
+  title: "Coordinated harassment review",
+  description: "Investigate linked reports involving the same accounts.",
+  status: "open",
+  priority: "normal",
+  assigned_moderator_id: null,
+  created_by_moderator_id: 2001,
+  created_at: "2026-08-12T09:00:00Z",
+  updated_at: "2026-08-12T09:00:00Z",
+};
+
+export const TEST_CASE_EVENT: CaseEvent = {
+  id: 901,
+  case_id: 456,
+  moderator_id: 2001,
+  event_type: "case_created",
+  details: {
+    title: "Coordinated harassment review",
+    status: "open",
+    priority: "normal",
+  },
+  created_at: "2026-08-12T09:00:00Z",
+};
+
 export function makeReport(overrides: Partial<Report> = {}): Report {
   return { ...TEST_REPORT, ...overrides };
 }
 
 export function makeUser(overrides: Partial<User> = {}): User {
   return { ...TEST_USER, ...overrides };
+}
+
+export function makeInvestigationNote(
+  overrides: Partial<InvestigationNote> = {},
+): InvestigationNote {
+  return { ...TEST_INVESTIGATION_NOTE, ...overrides };
+}
+
+export function makeReportEvidence(
+  overrides: Partial<ReportEvidence> = {},
+): ReportEvidence {
+  return { ...TEST_REPORT_EVIDENCE, ...overrides };
+}
+
+export function makeCase(
+  overrides: Partial<InvestigationCase> = {},
+): InvestigationCase {
+  return { ...TEST_CASE, ...overrides };
+}
+
+export function makeCaseEvent(
+  overrides: Partial<CaseEvent> = {},
+): CaseEvent {
+  return { ...TEST_CASE_EVENT, ...overrides };
 }

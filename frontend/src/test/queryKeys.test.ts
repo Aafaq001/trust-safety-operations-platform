@@ -43,4 +43,46 @@ describe("queryKeys", () => {
     expect(queryKeys.users.detail(5)).not.toEqual(queryKeys.users.detail(6));
     expect(queryKeys.users.detail(5)).not.toEqual(queryKeys.reports.detail(5));
   });
+
+  it("builds distinct investigation note and evidence keys", () => {
+    expect(queryKeys.investigation.all).toEqual(["investigation"]);
+    expect(queryKeys.investigation.notes(101)).toEqual([
+      "investigation",
+      "notes",
+      101,
+    ]);
+    expect(queryKeys.investigation.evidence(101)).toEqual([
+      "investigation",
+      "evidence",
+      101,
+    ]);
+    expect(queryKeys.investigation.notes(101)).not.toEqual(
+      queryKeys.investigation.evidence(101),
+    );
+    expect(queryKeys.investigation.notes(101)).not.toEqual(
+      queryKeys.investigation.notes(102),
+    );
+    expect(queryKeys.investigation.notes(101)).toEqual(
+      queryKeys.investigation.notes(101),
+    );
+  });
+
+  it("builds stable case list, detail and event keys", () => {
+    expect(queryKeys.cases.all).toEqual(["cases"]);
+    expect(queryKeys.cases.lists()).toEqual(["cases", "list"]);
+    expect(queryKeys.cases.list()).toEqual(["cases", "list"]);
+    expect(queryKeys.cases.details()).toEqual(["cases", "detail"]);
+    expect(queryKeys.cases.detail(456)).toEqual(["cases", "detail", 456]);
+    expect(queryKeys.cases.events(456)).toEqual(["cases", "events", 456]);
+    expect(queryKeys.cases.detail(456)).not.toEqual(
+      queryKeys.cases.detail(457),
+    );
+    expect(queryKeys.cases.events(456)).not.toEqual(
+      queryKeys.cases.events(457),
+    );
+    expect(queryKeys.cases.events(456)).not.toEqual(
+      queryKeys.cases.detail(456),
+    );
+    expect(queryKeys.cases.list()).not.toEqual(queryKeys.cases.detail(456));
+  });
 });
