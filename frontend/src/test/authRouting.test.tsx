@@ -429,8 +429,9 @@ describe("protected routing and session states", () => {
     const fetchMock = installFetchMock();
     fetchMock
       .mockRejectedValueOnce(new TypeError("Failed to fetch"))
-      .mockResolvedValueOnce(jsonResponse([TEST_MODERATOR]));
-    const router = renderRoutes(["/reports?status=open"]);
+      .mockResolvedValueOnce(jsonResponse([TEST_MODERATOR]))
+      .mockResolvedValueOnce(jsonResponse([]));
+    const router = renderRoutes(["/reports?status=pending"]);
 
     expect(
       await screen.findByRole("heading", {
@@ -444,7 +445,8 @@ describe("protected routing and session states", () => {
       screen.queryByRole("heading", { level: 1, name: "Report Queue" }),
     ).not.toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/reports");
-    expect(router.state.location.search).toBe("?status=open");
+    expect(router.state.location.search).toBe("?status=pending");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
 
     await user.click(
       screen.getByRole("button", { name: "Retry verification" }),
@@ -454,9 +456,20 @@ describe("protected routing and session states", () => {
       await screen.findByRole("heading", { level: 1, name: "Report Queue" }),
     ).toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/reports");
-    expect(router.state.location.search).toBe("?status=open");
+    expect(router.state.location.search).toBe("?status=pending");
     expect(getToken()).toBe(TEST_SESSION_TOKEN);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+    expect(String(fetchMock.mock.calls[0][0])).toBe(
+      "http://127.0.0.1:8000/api/v1/moderators",
+    );
+    expect(String(fetchMock.mock.calls[1][0])).toBe(
+      "http://127.0.0.1:8000/api/v1/moderators",
+    );
+    expect(String(fetchMock.mock.calls[2][0])).toBe(
+      "http://127.0.0.1:8000/api/v1/reports?status=pending",
+    );
   });
 
   it("shows access denied after restoration returns 403 without a redirect loop", async () => {
