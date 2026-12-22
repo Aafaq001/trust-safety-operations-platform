@@ -46,15 +46,45 @@ describe("application routes", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows detail route parameters without claiming backend data", async () => {
+  it("shows an invalid report ID state for non-numeric detail routes", async () => {
     await renderAppAt("/reports/report-123");
 
     expect(
-      screen.getByText(/route parameter "report-123"/),
+      screen.getByRole("heading", { level: 2, name: "Invalid report ID" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/No backend report data is loaded/),
+      screen.getByText(
+        "The report address must contain a positive whole-number report ID.",
+      ),
     ).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Back to Report Queue" }),
+    ).toHaveAttribute("href", "/reports");
+    expect(
+      screen.queryByText(/route parameter "report-123"/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/No backend report data is loaded/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("loads report details and both user profiles through the app shell", async () => {
+    await renderAppAt("/reports/101");
+
+    const summary = await screen.findByRole("region", {
+      name: "Report information",
+    });
+    expect(within(summary).getByText("101")).toBeInTheDocument();
+    expect(within(summary).getByText("harassment")).toBeInTheDocument();
+    expect(within(summary).getByText("Pending")).toBeInTheDocument();
+
+    const reporter = await screen.findByRole("region", { name: "Reporter" });
+    const reported = screen.getByRole("region", { name: "Reported user" });
+    expect(await within(reporter).findByText("user_11")).toBeInTheDocument();
+    expect(await within(reported).findByText("user_22")).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Back to Report Queue" }),
+    ).toHaveAttribute("href", "/reports");
   });
 
   it("shows case detail route parameters without claiming backend data", async () => {

@@ -1,5 +1,6 @@
 import { vi } from "vitest";
 import { setToken } from "../services/auth/authStorage";
+import { makeReport, makeUser } from "./testFixtures";
 
 export const TEST_SESSION_TOKEN = "test-session-token";
 export const TEST_MODERATOR = {
@@ -43,12 +44,43 @@ export function mockAuthenticatedFetch() {
         : input instanceof URL
           ? input.toString()
           : input.url;
+    const parsedUrl = new URL(url, "http://localhost");
 
-    if (url.endsWith("/api/v1/moderators")) {
+    if (parsedUrl.pathname === "/api/v1/moderators") {
       return new Response(JSON.stringify([TEST_MODERATOR]), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       });
+    }
+
+    if (parsedUrl.pathname === "/api/v1/reports") {
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const reportMatch = /^\/api\/v1\/reports\/([1-9]\d*)$/.exec(
+      parsedUrl.pathname,
+    );
+    if (reportMatch) {
+      const reportId = Number(reportMatch[1]);
+      return new Response(JSON.stringify(makeReport({ id: reportId })), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const userMatch = /^\/api\/v1\/users\/([1-9]\d*)$/.exec(parsedUrl.pathname);
+    if (userMatch) {
+      const userId = Number(userMatch[1]);
+      return new Response(
+        JSON.stringify(makeUser({ id: userId, username: `user_${userId}` })),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        },
+      );
     }
 
     return new Response(JSON.stringify({ detail: "Unexpected request" }), {
