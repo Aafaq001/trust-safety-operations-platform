@@ -1,4 +1,5 @@
 import { NavLink } from "react-router-dom";
+import { useAuth } from "../../features/auth/hooks/useAuth";
 
 const navItems = [
   { to: "/", label: "Dashboard", end: true },
@@ -9,6 +10,8 @@ const navItems = [
 ];
 
 export function Sidebar() {
+  const { logout } = useAuth();
+
   return (
     <aside className="app-sidebar">
       <div className="app-brand">
@@ -34,6 +37,11 @@ export function Sidebar() {
           ))}
         </ul>
       </nav>
+      <div className="sidebar-footer">
+        <button type="button" className="sidebar-signout" onClick={logout}>
+          Sign out
+        </button>
+      </div>
     </aside>
   );
 }

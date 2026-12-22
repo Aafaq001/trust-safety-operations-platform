@@ -1,15 +1,29 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import { App } from "../app/App";
 import { appRoutes } from "../app/router";
+import {
+  establishAuthenticatedSession,
+  mockAuthenticatedFetch,
+} from "./testAuth";
 
-function renderAppAt(path: string) {
+async function renderAppAt(path: string) {
+  establishAuthenticatedSession();
+  mockAuthenticatedFetch();
   const router = createMemoryRouter(appRoutes, {
     initialEntries: [path],
   });
   render(<App router={router} />);
+  await waitFor(() => {
+    expect(
+      screen.queryByRole("heading", {
+        level: 1,
+        name: "Checking your session",
+      }),
+    ).not.toBeInTheDocument();
+  });
   return router;
 }
 
@@ -24,16 +38,16 @@ const pageCases = [
 ] as const;
 
 describe("application routes", () => {
-  it.each(pageCases)("renders %s with heading %s", (path, heading) => {
-    renderAppAt(path);
+  it.each(pageCases)("renders %s with heading %s", async (path, heading) => {
+    await renderAppAt(path);
 
     expect(
       screen.getByRole("heading", { level: 1, name: heading }),
     ).toBeInTheDocument();
   });
 
-  it("shows detail route parameters without claiming backend data", () => {
-    renderAppAt("/reports/report-123");
+  it("shows detail route parameters without claiming backend data", async () => {
+    await renderAppAt("/reports/report-123");
 
     expect(
       screen.getByText(/route parameter "report-123"/),
@@ -43,8 +57,8 @@ describe("application routes", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows case detail route parameters without claiming backend data", () => {
-    renderAppAt("/cases/case-456");
+  it("shows case detail route parameters without claiming backend data", async () => {
+    await renderAppAt("/cases/case-456");
 
     expect(screen.getByText(/route parameter "case-456"/)).toBeInTheDocument();
     expect(
@@ -54,8 +68,8 @@ describe("application routes", () => {
 
   it.each(["/unknown", "/reports/report-123/edit"])(
     "renders Not Found for unknown route %s",
-    (path) => {
-      renderAppAt(path);
+    async (path) => {
+      await renderAppAt(path);
 
       expect(
         screen.getByRole("heading", { level: 1, name: "Page Not Found" }),
@@ -65,7 +79,7 @@ describe("application routes", () => {
 
   it("navigates from Not Found to the Dashboard", async () => {
     const user = userEvent.setup();
-    const router = renderAppAt("/missing");
+    const router = await renderAppAt("/missing");
 
     await user.click(
       screen.getByRole("link", { name: "Return to Dashboard" }),
@@ -84,7 +98,7 @@ describe("application routes", () => {
 describe("sidebar navigation", () => {
   it("changes the displayed page through user clicks", async () => {
     const user = userEvent.setup();
-    renderAppAt("/");
+    await renderAppAt("/");
 
     const navigationSequence = [
       ["Report Queue", "Report Queue"],
@@ -105,7 +119,7 @@ describe("sidebar navigation", () => {
 
   it("marks the active link with aria-current=page", async () => {
     const user = userEvent.setup();
-    const router = renderAppAt("/");
+    const router = await renderAppAt("/");
 
     expect(screen.getByRole("link", { name: "Dashboard" })).toHaveAttribute(
       "aria-current",
@@ -129,17 +143,20 @@ describe("sidebar navigation", () => {
   it.each([
     ["/reports/report-123", "Report Queue"],
     ["/cases/case-456", "Case Management"],
-  ])("keeps the parent link active on %s", (path, activeLinkName) => {
-    renderAppAt(path);
+  ])(
+    "keeps the parent link active on %s",
+    async (path, activeLinkName) => {
+      await renderAppAt(path);
 
-    expect(
-      screen.getByRole("link", { name: activeLinkName }),
-    ).toHaveAttribute("aria-current", "page");
-  });
+      expect(
+        screen.getByRole("link", { name: activeLinkName }),
+      ).toHaveAttribute("aria-current", "page");
+    },
+  );
 
   it("supports keyboard navigation", async () => {
     const user = userEvent.setup();
-    renderAppAt("/reports");
+    await renderAppAt("/reports");
 
     await user.tab();
     expect(
@@ -159,8 +176,8 @@ describe("sidebar navigation", () => {
 });
 
 describe("application shell", () => {
-  it("renders the expected semantic landmarks and skip link", () => {
-    renderAppAt("/");
+  it("renders the expected semantic landmarks and skip link", async () => {
+    await renderAppAt("/");
 
     const main = screen.getByRole("main");
     expect(main).toHaveAttribute("id", "main-content");

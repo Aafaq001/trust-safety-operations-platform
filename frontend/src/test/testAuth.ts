@@ -1,0 +1,44 @@
+import { vi } from "vitest";
+import { setToken } from "../services/auth/authStorage";
+
+export const TEST_SESSION_TOKEN = "test-session-token";
+export const TEST_MODERATOR = {
+  id: 2001,
+  username: "mod_sarah",
+  display_name: "Sarah Khan",
+  email: "sarah.khan@example.com",
+  role: "moderator",
+  is_active: true,
+  created_at: "2026-08-01T09:00:00Z",
+};
+
+export function establishAuthenticatedSession() {
+  if (!setToken(TEST_SESSION_TOKEN)) {
+    throw new Error("Unable to seed the test session token.");
+  }
+}
+
+export function mockAuthenticatedFetch() {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+
+    if (url.endsWith("/api/v1/moderators")) {
+      return new Response(JSON.stringify([TEST_MODERATOR]), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    return new Response(JSON.stringify({ detail: "Unexpected request" }), {
+      status: 500,
+      headers: { "Content-Type": "application/json" },
+    });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
