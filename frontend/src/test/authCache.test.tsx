@@ -20,6 +20,7 @@ import {
   makeCase,
   makeCaseEvent,
   makeInvestigationNote,
+  makeModerationAction,
   makeReport,
   makeReportEvidence,
   makeUser,
@@ -67,7 +68,12 @@ async function captureError(action: () => Promise<void>): Promise<unknown> {
 function seedCache(queryClient: QueryClient) {
   queryClient.setQueryData(queryKeys.reports.list(), [makeReport()]);
   queryClient.setQueryData(queryKeys.reports.detail(101), makeReport());
+  queryClient.setQueryData(queryKeys.users.list(), [makeUser()]);
   queryClient.setQueryData(queryKeys.users.detail(11), makeUser());
+  queryClient.setQueryData(queryKeys.moderators.list(), [TEST_MODERATOR]);
+  queryClient.setQueryData(queryKeys.moderationHistory.user(11), [
+    makeModerationAction(),
+  ]);
   queryClient.setQueryData(queryKeys.investigation.notes(101), [
     makeInvestigationNote(),
   ]);
@@ -86,9 +92,18 @@ function expectCacheSeeded(queryClient: QueryClient) {
   expect(queryClient.getQueryData(queryKeys.reports.detail(101))).toEqual(
     makeReport(),
   );
+  expect(queryClient.getQueryData(queryKeys.users.list())).toEqual([
+    makeUser(),
+  ]);
   expect(queryClient.getQueryData(queryKeys.users.detail(11))).toEqual(
     makeUser(),
   );
+  expect(queryClient.getQueryData(queryKeys.moderators.list())).toEqual([
+    TEST_MODERATOR,
+  ]);
+  expect(
+    queryClient.getQueryData(queryKeys.moderationHistory.user(11)),
+  ).toEqual([makeModerationAction()]);
   expect(queryClient.getQueryData(queryKeys.investigation.notes(101))).toEqual([
     makeInvestigationNote(),
   ]);
@@ -108,7 +123,12 @@ function expectCacheCleared(queryClient: QueryClient) {
   expect(queryClient.getQueryCache().getAll()).toHaveLength(0);
   expect(queryClient.getQueryData(queryKeys.reports.list())).toBeUndefined();
   expect(queryClient.getQueryData(queryKeys.reports.detail(101))).toBeUndefined();
+  expect(queryClient.getQueryData(queryKeys.users.list())).toBeUndefined();
   expect(queryClient.getQueryData(queryKeys.users.detail(11))).toBeUndefined();
+  expect(queryClient.getQueryData(queryKeys.moderators.list())).toBeUndefined();
+  expect(
+    queryClient.getQueryData(queryKeys.moderationHistory.user(11)),
+  ).toBeUndefined();
   expect(
     queryClient.getQueryData(queryKeys.investigation.notes(101)),
   ).toBeUndefined();

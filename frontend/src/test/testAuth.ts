@@ -4,6 +4,7 @@ import {
   makeCase,
   makeCaseEvent,
   makeInvestigationNote,
+  makeModerationAction,
   makeReport,
   makeReportEvidence,
   makeUser,
@@ -122,6 +123,19 @@ export function mockAuthenticatedFetch() {
     if (caseMatch) {
       const caseId = Number(caseMatch[1]);
       return jsonResponse(makeCase({ id: caseId }));
+    }
+
+    const userModerationHistoryMatch =
+      /^\/api\/v1\/users\/([1-9]\d*)\/moderation-actions$/.exec(
+        parsedUrl.pathname,
+      );
+    if (userModerationHistoryMatch) {
+      const userId = Number(userModerationHistoryMatch[1]);
+      return jsonResponse([makeModerationAction({ user_id: userId })]);
+    }
+
+    if (parsedUrl.pathname === "/api/v1/users") {
+      return jsonResponse([makeUser()]);
     }
 
     const userMatch = /^\/api\/v1\/users\/([1-9]\d*)$/.exec(parsedUrl.pathname);

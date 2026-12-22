@@ -219,7 +219,13 @@ describe("login page", () => {
         name: "Operations Dashboard",
       }),
     ).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const loginRequests = fetchMock.mock.calls.filter(([input]) =>
+      String(input).endsWith("/api/v1/auth/token"),
+    );
+    expect(loginRequests).toHaveLength(1);
+    expect(String(fetchMock.mock.calls[1][0])).toBe(
+      "http://127.0.0.1:8000/api/v1/moderators",
+    );
   });
 
   it("shows a safe error and stores no token for invalid credentials", async () => {
@@ -583,6 +589,8 @@ describe("protected routing and session states", () => {
       }),
     ).toBeInTheDocument();
     expect(screen.getByRole("complementary")).toBeInTheDocument();
+    await screen.findByText("No reports are available.");
+    const callsBeforeLogout = fetchMock.mock.calls.length;
 
     await user.click(screen.getByRole("button", { name: "Sign out" }));
 
@@ -594,7 +602,7 @@ describe("protected routing and session states", () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
     expect(getToken()).toBeNull();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(callsBeforeLogout);
   });
 
   it("shows a safe storage-unavailable screen instead of the login form", async () => {

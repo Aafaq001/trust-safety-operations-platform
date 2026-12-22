@@ -110,6 +110,49 @@ describe("application routes", () => {
     ).toBeInTheDocument();
   });
 
+  it("navigates from the Dashboard shortcut to the pending report filter", async () => {
+    const user = userEvent.setup();
+    const router = await renderAppAt("/");
+
+    await user.click(
+      await screen.findByRole("link", { name: "View pending reports" }),
+    );
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/reports");
+      expect(router.state.location.search).toBe("?status=pending");
+    });
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Report Queue" }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", {
+        level: 2,
+        name: "No reports match this status",
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("loads moderation history from a direct URL through the app shell", async () => {
+    await renderAppAt("/moderation?user_id=1001");
+
+    expect(
+      await screen.findByRole("heading", {
+        level: 2,
+        name: "Moderation history for user 1001",
+      }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("Warning")).toBeInTheDocument();
+    expect(
+      screen.getByText("Confirmed policy violation after review."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("option", {
+        name: "User 1001 (not found in user list)",
+      }),
+    ).toBeInTheDocument();
+  });
+
   it("shows an invalid case ID state for non-numeric detail routes", async () => {
     await renderAppAt("/cases/case-456");
 
