@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { authApi } from "../../features/auth/api/authApi";
@@ -40,6 +41,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
   });
   const mountedRef = useRef(false);
   const attemptRef = useRef(0);
+  const queryClient = useQueryClient();
 
   const verifyStoredSession = useCallback(async (showInitializing: boolean) => {
     const attemptId = attemptRef.current + 1;
@@ -78,12 +80,14 @@ export function AuthProvider({ children }: AuthProviderProps) {
       if (error instanceof ApiError && error.status === 401) {
         clearToken();
         advanceAuthGeneration();
+        queryClient.clear();
         setState({ status: "unauthenticated", notice: "session_expired" });
         return;
       }
       if (error instanceof ApiError && error.status === 403) {
         clearToken();
         advanceAuthGeneration();
+        queryClient.clear();
         setState({ status: "access_denied", notice: null });
         return;
       }
@@ -99,7 +103,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       return;
     }
     setState({ status: "authenticated", notice: null });
-  }, []);
+  }, [queryClient]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -121,6 +125,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
       clearToken();
       advanceAuthGeneration();
+      queryClient.clear();
       setState((previous) => {
         if (
           previous.status === "authenticated" ||
@@ -131,7 +136,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         return previous;
       });
     });
-  }, []);
+  }, [queryClient]);
 
   const login = useCallback(
     async (rawUsername: string, rawPassword: string): Promise<void> => {
@@ -148,6 +153,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
       const attemptId = attemptRef.current + 1;
       attemptRef.current = attemptId;
+      queryClient.clear();
       setState({ status: "unauthenticated", notice: null });
 
       const tokenResponse = await authApi.login({ username, password });
@@ -179,6 +185,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         if (error instanceof ApiError && error.status === 401) {
           clearToken();
           advanceAuthGeneration();
+          queryClient.clear();
           if (mountedRef.current && attemptId === attemptRef.current) {
             setState({ status: "unauthenticated", notice: null });
           }
@@ -191,6 +198,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         if (error instanceof ApiError && error.status === 403) {
           clearToken();
           advanceAuthGeneration();
+          queryClient.clear();
           if (mountedRef.current && attemptId === attemptRef.current) {
             setState({ status: "access_denied", notice: null });
           }
@@ -217,15 +225,16 @@ export function AuthProvider({ children }: AuthProviderProps) {
       }
       setState({ status: "authenticated", notice: null });
     },
-    [],
+    [queryClient],
   );
 
   const logout = useCallback((): void => {
     attemptRef.current += 1;
     clearToken();
     advanceAuthGeneration();
+    queryClient.clear();
     setState({ status: "unauthenticated", notice: null });
-  }, []);
+  }, [queryClient]);
 
   const retrySessionVerification = useCallback(async (): Promise<void> => {
     await verifyStoredSession(true);

@@ -1,3 +1,4 @@
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -12,16 +13,22 @@ import {
   getAuthGeneration,
   notifyUnauthorized,
 } from "../lib/api/authEvents";
+import { createQueryClient } from "../lib/query/queryClient";
 import { AuthProvider } from "../services/auth/AuthProvider";
 import { getToken, setToken } from "../services/auth/authStorage";
 import { TEST_MODERATOR, deferred, jsonResponse } from "./testAuth";
 
-function AuthWrapper({ children }: { children: ReactNode }) {
-  return <AuthProvider>{children}</AuthProvider>;
-}
-
 function renderAuth() {
-  return renderHook(() => useAuth(), { wrapper: AuthWrapper });
+  const queryClient = createQueryClient();
+  function AuthWrapper({ children }: { children: ReactNode }) {
+    return (
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>{children}</AuthProvider>
+      </QueryClientProvider>
+    );
+  }
+  const rendered = renderHook(() => useAuth(), { wrapper: AuthWrapper });
+  return { ...rendered, queryClient };
 }
 
 function installFetchMock() {
