@@ -5,13 +5,19 @@ const reportLists = [...reportsAll, "list"] as const;
 const reportDetails = [...reportsAll, "detail"] as const;
 
 const usersAll = ["users"] as const;
+const userLists = [...usersAll, "list"] as const;
 const userDetails = [...usersAll, "detail"] as const;
+
+const moderatorsAll = ["moderators"] as const;
+const moderatorLists = [...moderatorsAll, "list"] as const;
 
 const investigationAll = ["investigation"] as const;
 
 const casesAll = ["cases"] as const;
 const caseLists = [...casesAll, "list"] as const;
 const caseDetails = [...casesAll, "detail"] as const;
+
+const moderationHistoryAll = ["moderation-history"] as const;
 
 export const queryKeys = {
   reports: {
@@ -26,9 +32,15 @@ export const queryKeys = {
 
   users: {
     all: usersAll,
+    list: () => userLists,
     details: () => userDetails,
     detail: (userId: number) =>
       [...userDetails, userId] as const,
+  },
+
+  moderators: {
+    all: moderatorsAll,
+    list: () => moderatorLists,
   },
 
   investigation: {
@@ -48,5 +60,11 @@ export const queryKeys = {
       [...caseDetails, caseId] as const,
     events: (caseId: number) =>
       [...casesAll, "events", caseId] as const,
+  },
+
+  moderationHistory: {
+    all: moderationHistoryAll,
+    user: (userId: number) =>
+      [...moderationHistoryAll, "user", userId] as const,
   },
 };

@@ -5,6 +5,8 @@ import type { User } from "../types/user";
 
 const USERS_PATH = "/api/v1/users";
 const INVALID_USER_ID_MESSAGE = "User ID must be a positive integer.";
+const INVALID_USER_LIST_MESSAGE =
+  "The server returned an invalid user list response.";
 const INVALID_USER_MESSAGE = "The server returned an invalid user response.";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -32,6 +34,15 @@ function isUser(value: unknown): value is User {
   );
 }
 
+async function listUsers(): Promise<User[]> {
+  const response = await apiClient.get<unknown>(USERS_PATH);
+
+  if (!Array.isArray(response) || !response.every(isUser)) {
+    throw new ApiContractError(INVALID_USER_LIST_MESSAGE, USERS_PATH);
+  }
+  return response;
+}
+
 async function getUser(userId: number): Promise<User> {
   if (!isValidEntityId(userId)) {
     throw new ApiError({
@@ -51,5 +62,6 @@ async function getUser(userId: number): Promise<User> {
 }
 
 export const usersApi = {
+  listUsers,
   getUser,
 };

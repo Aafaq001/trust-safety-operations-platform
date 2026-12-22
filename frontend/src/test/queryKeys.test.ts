@@ -36,12 +36,39 @@ describe("queryKeys", () => {
     expect(detail).not.toEqual(queryKeys.reports.list("pending"));
   });
 
-  it("builds distinct user detail keys", () => {
+  it("builds distinct user list and detail keys", () => {
     expect(queryKeys.users.all).toEqual(["users"]);
+    expect(queryKeys.users.list()).toEqual(["users", "list"]);
     expect(queryKeys.users.details()).toEqual(["users", "detail"]);
     expect(queryKeys.users.detail(5)).toEqual(["users", "detail", 5]);
     expect(queryKeys.users.detail(5)).not.toEqual(queryKeys.users.detail(6));
     expect(queryKeys.users.detail(5)).not.toEqual(queryKeys.reports.detail(5));
+    expect(queryKeys.users.list()).not.toEqual(queryKeys.users.detail(5));
+  });
+
+  it("builds stable moderator list keys", () => {
+    expect(queryKeys.moderators.all).toEqual(["moderators"]);
+    expect(queryKeys.moderators.list()).toEqual(["moderators", "list"]);
+    expect(queryKeys.moderators.list()).toEqual(queryKeys.moderators.list());
+    expect(queryKeys.moderators.list()).not.toEqual(queryKeys.users.list());
+  });
+
+  it("builds distinct per-user moderation history keys", () => {
+    expect(queryKeys.moderationHistory.all).toEqual(["moderation-history"]);
+    expect(queryKeys.moderationHistory.user(1001)).toEqual([
+      "moderation-history",
+      "user",
+      1001,
+    ]);
+    expect(queryKeys.moderationHistory.user(1001)).toEqual(
+      queryKeys.moderationHistory.user(1001),
+    );
+    expect(queryKeys.moderationHistory.user(1001)).not.toEqual(
+      queryKeys.moderationHistory.user(1002),
+    );
+    expect(queryKeys.moderationHistory.user(1001)).not.toEqual(
+      queryKeys.users.detail(1001),
+    );
   });
 
   it("builds distinct investigation note and evidence keys", () => {

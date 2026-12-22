@@ -5,6 +5,11 @@ const timestampFormatter = new Intl.DateTimeFormat(undefined, {
 
 export const UNAVAILABLE_TIMESTAMP = "Timestamp unavailable";
 
+export function getSafeTimestampMillis(value: string): number {
+  const timestamp = Date.parse(value);
+  return Number.isNaN(timestamp) ? 0 : timestamp;
+}
+
 export function formatSafeTimestamp(value: string): string {
   if (value.trim() === "") {
     return UNAVAILABLE_TIMESTAMP;

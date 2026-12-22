@@ -20,6 +20,50 @@ function calledRequest(fetchMock: ReturnType<typeof installFetchMock>) {
 }
 
 describe("usersApi", () => {
+  it("lists users with authentication", async () => {
+    establishAuthenticatedSession();
+    const fetchMock = installFetchMock();
+    const users = [
+      makeUser({ id: 7 }),
+      makeUser({ id: 8, username: "second_user" }),
+    ];
+    fetchMock.mockResolvedValueOnce(jsonResponse(users));
+
+    await expect(usersApi.listUsers()).resolves.toEqual(users);
+
+    const { url, init, headers } = calledRequest(fetchMock);
+    expect(url.toString()).toBe("http://127.0.0.1:8000/api/v1/users");
+    expect(init.method).toBe("GET");
+    expect(headers.get("Authorization")).toBe("Bearer test-session-token");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns an empty user list unchanged", async () => {
+    establishAuthenticatedSession();
+    const fetchMock = installFetchMock();
+    fetchMock.mockResolvedValueOnce(jsonResponse([]));
+
+    await expect(usersApi.listUsers()).resolves.toEqual([]);
+  });
+
+  it.each([
+    ["non-array response", { users: [] }],
+    ["malformed user record", [makeUser({ id: 7 }), { ...makeUser(), id: 0 }]],
+    ["invalid count", [{ ...makeUser(), warnings_count: -1 }]],
+    ["blank timestamp", [makeUser({ created_at: "   " })]],
+  ])("rejects malformed user list responses: %s", async (_label, body) => {
+    establishAuthenticatedSession();
+    const fetchMock = installFetchMock();
+    fetchMock.mockResolvedValueOnce(jsonResponse(body));
+
+    const error = await usersApi.listUsers().catch((caught) => caught);
+    expect(error).toBeInstanceOf(ApiContractError);
+    expect(error).toMatchObject({
+      message: "The server returned an invalid user list response.",
+      path: "/api/v1/users",
+    });
+  });
+
   it("gets a user by ID with authentication", async () => {
     establishAuthenticatedSession();
     const fetchMock = installFetchMock();
