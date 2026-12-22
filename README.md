@@ -28,7 +28,8 @@ Implemented so far:
 - Opt-in live PostgreSQL API workflow tests for the investigation/case endpoints (skip when `TRUST_SAFETY_TEST_POSTGRESQL_URL` is unset)
 - Moderator credential storage: one Argon2 password hash per moderator in a separate table, provisioned through a CLI setup command (no plaintext passwords stored or seeded)
 - Moderator login endpoint (`POST /api/v1/auth/token`): verifies the stored Argon2 hash and returns a signed, 30-minute JWT bearer token; every other `/api/v1` endpoint requires that token
-- React + TypeScript operations dashboard shell, centralized fetch API client, moderator login/logout, session restoration and protected routes backed by the existing bearer-token API (feature pages still use placeholder data)
+- React + TypeScript operations dashboard shell, centralized fetch API client, moderator login/logout, session restoration and protected routes backed by the existing bearer-token API
+- Read-only Report Queue and Report Details integration backed by TanStack Query: URL-driven status filters, report table and summary views, and independently loaded reporter/reported-user profiles (remaining feature pages use placeholder data)
 
 Longer-term planned capabilities (not implemented yet):
 
@@ -36,7 +37,7 @@ Longer-term planned capabilities (not implemented yet):
 - Further report and case management enhancements
 - Moderation analytics
 - AI-assisted moderation
-- Frontend feature data integration and operational workflows (Sprint 7 Parts 3–7)
+- Frontend feature data integration and operational workflows for the remaining pages (Sprint 7 Parts 4–7)
 
 ## Technology Stack
 
@@ -54,12 +55,12 @@ In use:
 - `unittest`
 - React 19, TypeScript and Vite 8 (frontend)
 - React Router 7 (client-side routing)
+- TanStack Query 5.108.9 (frontend server-state caching)
 - Vitest, jsdom and Testing Library (frontend tests)
 - ESLint (frontend linting)
 
 Planned (not implemented yet):
 
-- TanStack Query for frontend server-state management (future sprint; intentionally not added in Part 2)
 - Docker
 
 ## Project Architecture
@@ -87,12 +88,12 @@ trust-safety-operations-platform/
 │   ├── src/
 │   │   ├── app/         App entry, router configuration and providers wrapper
 │   │   ├── components/  Layout components and UI primitives
-│   │   ├── features/    Auth UI, route protection, auth API functions and safe redirects
-│   │   ├── lib/         Runtime configuration, native fetch API client and auth events
-│   │   ├── pages/       Route-level placeholder pages
-│   │   ├── services/    sessionStorage token storage and AuthProvider state
+│   │   ├── features/    Auth UI/route protection, report and user API services, query hooks and report/profile components
+│   │   ├── lib/         Runtime configuration, native fetch API client, auth events, entity ID validation, query client and query keys
+│   │   ├── pages/       Route-level pages (Report Queue and Report Details load data; other feature pages are placeholders)
+│   │   ├── services/    sessionStorage token storage and AuthProvider state with query-cache isolation
 │   │   ├── styles/      Global stylesheet
-│   │   ├── test/        Vitest setup, routing, API client, storage and auth tests
+│   │   ├── test/        Vitest setup plus routing, API client, storage, auth, report, cache and integration tests
 │   │   ├── types/       Vite environment typings
 │   │   └── main.tsx     Browser bootstrap
 │   ├── .env.example     Frontend API base URL example (no secrets)
@@ -415,15 +416,21 @@ The `frontend/` directory contains the Sprint 7 React and TypeScript operations
 dashboard. Part 1 provides the application shell, client-side routing,
 centralized API base URL configuration and placeholder pages. Part 2 adds the
 centralized native `fetch` API client, moderator login/logout, session
-restoration and protected routing. Feature pages remain placeholders and do not
-display live report, case, investigation or moderation data yet.
+restoration and protected routing. Part 3 adds read-only Report Queue and
+Report Details integration through TanStack Query, including URL-driven status
+filtering and independently loaded reporter/reported-user profiles. Dashboard,
+Investigation Workspace, Case Management, Case Details and Moderation History
+remain placeholders.
 
 ### Frontend stack
 
 - React 19 and TypeScript with strict checking
 - Vite 8 for development and production builds
 - React Router 7 using `createBrowserRouter` and a reusable `ProtectedRoute`
-- Native browser `fetch` behind a centralized API client (no Axios or TanStack Query)
+- TanStack Query 5.108.9 for read-only server-state caching, installed as an
+  exact dependency
+- Native browser `fetch` behind a centralized API client (no Axios; feature
+  code does not call `fetch` directly)
 - React Context authentication provider (no token exposed in React state or context)
 - Plain CSS for a restrained internal-tool layout (no UI framework)
 - Vitest, jsdom and Testing Library for tests
@@ -502,10 +509,12 @@ sidebar footer, and a responsive layout for desktop and tablet widths. Detail
 routes keep their parent navigation link active. Unknown routes stay inside the
 protected shell and render Not Found for authenticated moderators.
 
-The feature pages are intentionally placeholders that state their feature is
-awaiting implementation. They do not fetch, mock or fabricate backend data;
-detail routes display only the URL parameter and explicitly state that no
-backend record is loaded.
+The `/reports` route loads the read-only Report Queue and `/reports/:reportId`
+loads a single report with its reporter and reported-user profiles. The
+remaining feature pages are intentionally placeholders that state their feature
+is awaiting implementation; they do not fetch, mock or fabricate backend data.
+The non-report detail route (`/cases/:caseId`) still displays only the URL
+parameter and states that no backend record is loaded.
 
 ### API client and authentication
 
@@ -559,11 +568,11 @@ instead of silently treating the user as logged out.
 **Session expiry and access denial.**
 
 - A protected request that receives `401` emits an unauthorized event tied to
-  the current authentication generation. The provider clears the token only if
-  the event belongs to the active session (a stale response from an earlier
-  login cannot clear a newer session), then redirects to `/login` while
-  preserving the safe internal destination and showing a session-expired
-  notice.
+  the current authentication generation. The provider clears the token and
+  query cache only if the event belongs to the active session (a stale response
+  from an earlier login cannot clear a newer session), then redirects to
+  `/login` while preserving the safe internal destination and showing a
+  session-expired notice.
 - `403` is treated as access denied, not as an expired token: it does not emit
   the unauthorized event or cause a redirect loop. A login or restoration
   `403` shows the inactive-account access-denied alert on `/login` (the
@@ -572,8 +581,8 @@ instead of silently treating the user as logged out.
   the token is kept, the user is not marked authenticated, protected content is
   not rendered, and an "Unable to verify your session" screen offers retry or
   sign out.
-- Signing out clears the stored token and authentication state and returns to
-  `/login`.
+- Signing out clears the stored token, authentication state and query cache and
+  returns to `/login`.
 
 **Safe return destinations.** Return paths are accepted only as internal
 single-slash paths. Absolute URLs (`https://example.com`), protocol-relative
@@ -586,6 +595,94 @@ closes; login is not persistent across browser sessions. `sessionStorage` is
 readable by any JavaScript running in the same origin, so a successful XSS
 attack could steal the token. HttpOnly cookies, Content Security Policy and a
 strict production deployment are not part of this milestone.
+
+### Report read integration
+
+Sprint 7 Part 3 connects the Report Queue and Report Details pages to the
+existing read-only backend endpoints; no backend code, schema, route or write
+operation changed.
+
+**TanStack Query setup.** `@tanstack/react-query` `5.108.9` is installed
+exactly and recorded in `package.json` and `package-lock.json`. One singleton
+`QueryClient` is created outside React in
+`frontend/src/lib/query/queryClient.ts`, with `retry: false`,
+`refetchOnWindowFocus: false`, `staleTime: 30_000` (30 seconds) and
+`gcTime: 5 * 60_000` (5 minutes). `AppProviders` nests
+`QueryClientProvider` around `AuthProvider` and the application. Tests create
+fresh clients through `createQueryClient()` so cached data never leaks between
+tests. No component calls `fetch` directly and no server data is copied into
+component state.
+
+**Query keys and services.** `frontend/src/lib/query/queryKeys.ts` centralizes
+deterministic, credential-free keys for all report lists, filtered status
+lists, report details, users and user details. Report status filtering uses
+the four backend values `pending`, `under_review`, `resolved` and `dismissed`.
+The read services use the established `apiClient` with bearer authentication:
+
+| Service | Backend endpoint |
+| --- | --- |
+| `reportsApi.listReports(status?)` | `GET /api/v1/reports` or `GET /api/v1/reports?status=<status>` |
+| `reportsApi.getReport(reportId)` | `GET /api/v1/reports/{report_id}` |
+| `usersApi.getUser(userId)` | `GET /api/v1/users/{user_id}` |
+
+Entity IDs must be positive safe integers and are rejected before any request
+is sent. Invalid runtime status filters are rejected safely. Response bodies
+are shape-validated against the existing report and user contracts; malformed
+responses throw `ApiContractError` instead of rendering partial or untrusted
+data, and `ApiError`/`ApiNetworkError` propagate with safe messages. Only GET
+requests exist in these services; there are no report or user mutations.
+
+The query hooks `useReports(status?)`, `useReport(reportId)` and
+`useUser(userId)` wrap those services. Report and user detail hooks are
+disabled for invalid IDs so no request is made. Duplicate requests for the same
+user ID share one cache entry and one in-flight request.
+
+**Report Queue (`/reports`).** The page reads the optional `status` query
+parameter, validates it against the four supported statuses and treats
+anything else as an unfiltered view by normalizing the URL back to `/reports`.
+Filter controls are real links (`/reports` and `/reports?status=<status>`) with
+`aria-current="true"` on the active filter, so filtering is URL-driven and
+survives reloads and navigation. The backend performs the filtering. The page
+provides loading, safe error with Retry, and Refresh states (Refresh is
+disabled while fetching); empty results have distinct messages for the
+unfiltered and filtered cases. The semantic table shows report ID (linked to
+`/reports/{id}`), category, severity badge, status badge, reporter ID, reported
+user ID, assigned moderator ID or `Unassigned`, and a `<time>` element with
+both the raw ISO timestamp and a localized readable label. Status and severity
+are always shown as text labels, not color alone, and the table sits in a
+keyboard-focusable horizontal scroll region for narrow screens.
+
+**Report Details (`/reports/:reportId`).** Non-positive or non-numeric route
+parameters render an "Invalid report ID" state with a back link and make no
+request. Valid IDs load the report summary (report ID, category, full
+description, severity, status, creation timestamp and assigned moderator ID or
+`Unassigned`). A missing report (`404`) shows a distinct "Report not found"
+state; other failures show a safe error with Retry. The reporter and
+reported-user profiles are loaded independently from `reporter_id` and
+`reported_user_id` after the report loads, each with its own loading, not-found
+and error/retry state, and each displays username, user ID, country, account
+status, warning count, ban count and banned status. The two profiles have
+distinct headings, descriptions and visual accents, and a link returns to the
+Report Queue.
+
+**Authentication cache isolation.** `AuthProvider` obtains the existing
+`QueryClient` via `useQueryClient()` and calls `queryClient.clear()` when: a
+validated new login attempt begins; logout runs; a current-generation
+unauthorized (`401`) event arrives; stored-session verification returns
+`401`/`403`; or post-login verification returns `401`/`403`. Existing
+`attemptRef`, `mountedRef` and auth-generation guards still run first, so a
+stale login attempt or stale unauthorized event cannot clear a newer session's
+cache. The token, query client and cached data are never exposed through
+`AuthContext`; cached server data is in-memory only and contains no
+authentication material.
+
+**Known Part 3 limitations.** Report lists are not paginated, filtering is
+limited to the backend `status` parameter, and no report assignment, decision,
+edit, delete or other write operation is available in the UI. Dashboard,
+Investigation Workspace, Case Management, Case Details and Moderation History
+are not API-integrated yet. There are no WebSocket updates, AI features or
+persisted query cache, and query-cache retention follows the in-memory
+`staleTime`/`gcTime` defaults until cleared or the page reloads.
 
 ### Local development CORS
 
@@ -630,9 +727,11 @@ wildcard origin and no allow-credentials header.
 
 ### Current frontend limitations
 
-- Feature pages do not yet load report, case, investigation, moderation or
-  dashboard data; server-state management with TanStack Query is out of scope
-  for Part 2.
+- Report Queue and Report Details are the only feature pages that load backend
+  data. Dashboard, Investigation Workspace, Case Management, Case Details and
+  Moderation History remain placeholders and do not fetch or fabricate data.
+- Report read integration is read-only: there are no mutations, pagination,
+  WebSockets, AI features or persisted/offline query cache.
 - There is no token refresh, persistent login, password reset, registration or
   role-based UI permission handling.
 - CORS allows only `http://127.0.0.1:5173`; configurable origins for other
@@ -642,10 +741,13 @@ wildcard origin and no allow-credentials header.
 
 Frontend tests live in `frontend/src/test/` and run with Vitest, jsdom and
 Testing Library using mocked `fetch` and jsdom `sessionStorage`; they do not
-require the Python backend. The six test files cover configuration
-normalization (3 tests), existing routing and shell behavior (18), the API
-client (16), token storage (6), the authentication provider (20) and
-login/protected routing flows (36) for 99 tests total.
+require the Python backend. Fourteen test files cover environment
+configuration (3 tests), routing and shell behavior including report-detail
+integration (19), the API client (16), token storage (6), the authentication
+provider (20), login/protected routing flows (36), the reports service (17),
+the users service (10), query keys (3), report/user hooks (20), the Report Queue
+page (12), the Report Details page and profile cards (16), authentication
+cache isolation (11) and QueryClient setup (2) for 191 tests total.
 
 ## Running the data layer
 
@@ -1354,6 +1456,20 @@ Screenshots will be added once the frontend workflows are implemented.
 
 ## Project Status
 
+Sprint 7, Part 3 (Report Queue and Report Details Read Integration): installed
+`@tanstack/react-query` `5.108.9` as an exact dependency and configured a
+singleton `QueryClient` and provider stack. Added read-only query keys, report
+and user services and hooks, URL-driven Report Queue filtering, Report Details
+with report summary plus independent reporter/reported-user profiles, and
+query-cache clearing across login, logout, session-expiry, stored-session
+failure and post-login verification failure while preserving stale-session
+guards. The frontend now has 191 Vitest tests across 14 files, with passing
+typecheck, lint and production build. The full backend regression suite passes
+with 807 tests and 8 opt-in PostgreSQL skips; no backend files changed. No
+mutations, pagination, WebSockets, AI features or dashboard/case/investigation/
+moderation-history integration were added. Part 3 awaits mentor review and
+formal sign-off before Sprint 7 Part 4 begins.
+
 Sprint 7, Part 2 (API Client and Authentication): added the centralized native
 `fetch` API client (`frontend/src/lib/api/`) with typed errors and a
 session-generation unauthorized event registry; tab-scoped `sessionStorage`
@@ -1366,8 +1482,8 @@ across six files, with passing typecheck, lint and production build. The full
 backend regression suite passes with 807 tests and
 8 opt-in PostgreSQL skips. No backend authentication behavior,
 other backend functionality, new frontend dependencies, TanStack Query or
-feature-data integration changed. Part 2 awaits mentor review and formal
-sign-off before Sprint 7 Part 3 begins.
+feature-data integration changed. Part 2 was reviewed and formally approved
+before Sprint 7 Part 3 began.
 
 Sprint 7, Part 1 (Frontend Architecture and Project Setup): added the
 `frontend/` React and TypeScript application built with Vite and React Router.
