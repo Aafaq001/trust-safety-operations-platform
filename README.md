@@ -31,6 +31,7 @@ Implemented so far:
 - React + TypeScript operations dashboard shell, centralized fetch API client, moderator login/logout, session restoration and protected routes backed by the existing bearer-token API
 - Read-only Report Queue and Report Details integration backed by TanStack Query: URL-driven status filters, report table and summary views, and independently loaded reporter/reported-user profiles
 - Read-only Investigation Workspace, Case Management and Case Details integration backed by TanStack Query: URL-driven report selection, report-gated notes and evidence, newest-first case table, case summaries and chronological activity timelines with event-derived associated report links
+- Read-only Operations Dashboard and Moderation History integration backed by TanStack Query: independent summary, breakdown and recent-record sections with per-section loading/error/retry states and no false zeros, plus URL-driven user selection, newest-first moderation action tables, report links, reinstatement support and safe unknown-action fallbacks
 
 Longer-term planned capabilities (not implemented yet):
 
@@ -38,7 +39,7 @@ Longer-term planned capabilities (not implemented yet):
 - Further report and case management enhancements
 - Moderation analytics
 - AI-assisted moderation
-- Frontend feature data integration and operational workflows for Dashboard and Moderation History, plus write workflows for the existing read-only pages
+- Frontend write workflows for the existing read-only pages
 
 ## Technology Stack
 
@@ -89,9 +90,9 @@ trust-safety-operations-platform/
 │   ├── src/
 │   │   ├── app/         App entry, router configuration and providers wrapper
 │   │   ├── components/  Layout components and UI primitives
-│   │   ├── features/    Auth UI/route protection, report, user, investigation and case API services, query hooks, components and presentation utilities
+│   │   ├── features/    Auth UI/route protection; report, user, moderator, moderation-history, dashboard, investigation and case API services, query hooks, components and presentation utilities
 │   │   ├── lib/         Runtime configuration, native fetch API client, auth events, entity ID and response validation, safe timestamp formatting, query client and query keys
-│   │   ├── pages/       Route-level pages (Report Queue, Report Details, Investigation Workspace, Case Management and Case Details load data; Dashboard and Moderation History are placeholders)
+│   │   ├── pages/       Route-level pages: read-only Dashboard, Report Queue, Report Details, Investigation Workspace, Case Management, Case Details and Moderation History
 │   │   ├── services/    sessionStorage token storage and AuthProvider state with query-cache isolation
 │   │   ├── styles/      Global stylesheet
 │   │   ├── test/        Vitest setup plus routing, API client, storage, auth, report, investigation, case, cache and integration tests
@@ -423,8 +424,12 @@ filtering and independently loaded reporter/reported-user profiles. Part 4 adds
 read-only Investigation Workspace, Case Management and Case Details integration
 through TanStack Query, including URL-driven report selection, report-gated
 notes and evidence, the newest-first case table, chronological case activity
-timelines and event-derived associated report links. Dashboard and Moderation
-History remain placeholders.
+timelines and event-derived associated report links. Part 5 adds read-only
+Operations Dashboard and Moderation History integration through TanStack
+Query, with independent Dashboard sections, status/priority breakdowns, recent
+reports and cases, Dashboard shortcuts, URL-driven moderation user selection,
+newest-first moderation action tables and safe handling of failures and
+unknown action values. No backend code or dependency changed.
 
 ### Frontend stack
 
@@ -517,12 +522,14 @@ The `/reports` route loads the read-only Report Queue and `/reports/:reportId`
 loads a single report with its reporter and reported-user profiles.
 `/investigations` loads the Investigation Workspace with URL-driven report
 selection plus report notes and evidence, `/cases` loads the read-only Case
-Management table, and `/cases/:caseId` loads a single case with its activity
-timeline and event-derived associated report links. Dashboard and Moderation
-History are intentionally placeholders that state their feature is awaiting
-implementation; they do not fetch, mock or fabricate backend data. Detail
-routes validate positive safe-integer IDs and show explicit invalid-ID or
-not-found states without requesting data for invalid IDs.
+Management table, `/cases/:caseId` loads a single case with its activity
+timeline and event-derived associated report links, `/` loads the read-only
+Operations Dashboard, and `/moderation` loads read-only Moderation History with
+URL-driven user selection. Every page loads backend data without mocking or
+fabricating it. Detail routes validate positive safe-integer IDs and show
+explicit invalid-ID or not-found states without requesting data for invalid
+IDs; Moderation History likewise removes invalid `user_id` values before any
+history request.
 
 ### API client and authentication
 
@@ -686,11 +693,12 @@ authentication material.
 
 **Known Part 3 limitations.** Report lists are not paginated, filtering is
 limited to the backend `status` parameter, and no report assignment, decision,
-edit, delete or other write operation is available in the UI. Dashboard,
-Moderation History, mutation workflows and non-report integration beyond Part 4
-are not available in the UI. There are no WebSocket updates, AI features or
-persisted query cache, and query-cache retention follows the in-memory
-`staleTime`/`gcTime` defaults until cleared or the page reloads.
+edit, delete or other write operation is available in the UI. At the close of
+Part 3, Dashboard, Moderation History, mutation workflows and non-report
+integration beyond Part 4 were not available in the UI. There are no WebSocket
+updates, AI features or persisted query cache, and query-cache retention
+follows the in-memory `staleTime`/`gcTime` defaults until cleared or the page
+reloads.
 
 ### Investigation and case read integration
 
@@ -808,6 +816,117 @@ Unknown event types use a generic fallback without detailed fields. Dashboard
 and Moderation History remain placeholders, and there are no WebSockets, AI
 features or persisted/offline query cache.
 
+### Dashboard and Moderation History read integration
+
+Sprint 7 Part 5 connects the Operations Dashboard and Moderation History pages
+to existing read-only backend endpoints; no backend code, schema, route,
+dependency or write operation changed. Both features reuse the existing
+`Report`, `User`, `Moderator` and `InvestigationCase` types and the established
+`apiClient` (never direct `fetch`). No server data is copied into React state,
+and no mutation controls were added.
+
+**Query keys and shared cache.** `frontend/src/lib/query/queryKeys.ts`
+preserves every existing report, user, investigation and case key. It adds
+`queryKeys.users.list()` without changing `users.detail(userId)`, adds a
+`moderators` group with `all` and `list()`, and adds a `moderationHistory`
+group with `all` and `user(userId)`. The Dashboard and Moderation History user
+selector uses the same `users.list()` key and `useUsers()` hook, so they share
+one cache entry and one in-flight request when both are mounted. The existing
+single `QueryClient` and `AuthProvider` cache-clearing lifecycle are unchanged.
+Authentication regression tests seed and verify the new list and moderation
+history keys are cleared on logout, a new login attempt, current-generation
+unauthorized events, stored-session verification failures and post-login
+verification failures while stale-session guards remain intact.
+
+**Services and hooks.** New and extended read-only services validate response
+shapes strictly:
+
+| Service | Backend endpoint | Notes |
+| --- | --- | --- |
+| `usersApi.listUsers()` | `GET /api/v1/users` | Existing `getUser(userId)` is unchanged |
+| `moderatorsApi.listModerators()` | `GET /api/v1/moderators` | Includes inactive moderators; no filtering |
+| `moderationHistoryApi.listUserModerationActions(userId)` | `GET /api/v1/users/{user_id}/moderation-actions` | Backend order is oldest first |
+
+Entity IDs must be positive safe integers and are rejected before any request
+is sent. Non-array responses and malformed records throw `ApiContractError`.
+Moderation action records require valid `id`, `user_id` and `moderator_id`,
+`report_id` as a positive safe integer or `null`, a non-blank `action`, a
+string `reason` and a non-blank `created_at`. Known backend actions are
+`warning`, `suspension`, `ban`, `reinstatement` and `dismissal`; historical
+`reinstatement` is supported. Unknown non-empty action strings are accepted at
+the API boundary for forward compatibility rather than rejected, so historical
+or newer records are never dropped. The hooks `useUsers()`, `useModerators()`
+and `useModerationHistory(userId)` wrap these services; the moderation history
+hook is disabled for invalid IDs and is scoped per user ID in the cache.
+
+**Operations Dashboard (`/`).** The page mounts four independent queries:
+`useReports()`, `useCases()`, `useUsers()` and `useModerators()`. Summary cards
+show total, pending, under-review, resolved and dismissed reports; open cases,
+active investigations (`investigating`) and critical-priority cases; total
+users; and total moderators. Report and case counts are calculated separately,
+so resolved cases are never treated as resolved reports. Additional sections
+show the report status breakdown for all four statuses, the case status
+breakdown for all five statuses, the case priority breakdown for all four
+priorities, five recent reports and five recent cases. Recent records are
+derived from copied arrays and sorted deterministically by parsed timestamp
+descending with report/case ID descending as the tie-breaker, leaving cached
+query arrays untouched; timestamps render through the shared safe formatter
+and malformed values show `Timestamp unavailable`. Recent report and case rows
+link to `/reports/{id}` and `/cases/{id}`.
+
+Each Dashboard source has its own loading, error and retry state. A failed
+query never erases successful results from another source, and affected
+metrics, breakdown values and recent sections show `Unavailable` instead of a
+misleading zero. Each affected area offers its own Retry control (disabled
+while retrying). The Dashboard shortcuts link only to implemented pages:
+pending reports to `/reports?status=pending`, under-review reports to
+`/reports?status=under_review`, Case Management to `/cases` and Investigation
+Workspace to `/investigations`.
+
+**Moderation History (`/moderation`).** Selection is driven by the optional
+`user_id` URL parameter (`/moderation?user_id=1001`). A valid positive
+safe-integer ID loads that user's moderation history and restores the selection
+on reload or direct navigation. Without a selection, the page shows an
+instructional empty state and makes no history request. Missing, non-numeric
+or unsafe `user_id` values are treated as invalid: all `user_id` occurrences
+are removed from the URL with `replace: true`, unrelated query parameters are
+preserved, an "Invalid user ID" notice is shown, and no history request is
+issued. Repeated parameters such as
+`/moderation?user_id=1001&user_id=1002` are also invalid and have every
+occurrence removed. Selecting or clearing a user updates the URL while
+preserving unrelated parameters.
+
+The user selector lists users from `useUsers()` with its own loading, empty and
+error/retry states. A valid URL selection still loads moderation history even
+when the user-list request fails or is still loading. The selector preserves
+the selected ID visibly with a fallback option (`loading user details...`,
+`user list unavailable` or `not found in user list`) until the matching user
+record is available, instead of appearing unselected. User-list failures and
+history failures are independently visible and retryable; a history `404`
+shows a distinct "User not found" state without retrying, while other history
+failures show a safe error with Retry. An empty successful history shows a
+selected-user empty state.
+
+The moderation table displays Action ID, Action, Affected user, Moderator,
+Report, Reason and Created. Although the backend returns actions oldest first,
+the table copies the array and displays newest first by parsed timestamp
+descending with action ID descending as the tie-breaker; backend records and
+the cached array are not modified. A positive `report_id` links to
+`/reports/{id}`, and a `null` report shows `Not linked`. Known actions use
+human-readable labels and consistent semantic badge tones; unknown non-blank
+actions render a safe humanized neutral-toned fallback rather than crashing or
+hiding the record. Timestamps use the shared safe formatter.
+
+**Known Part 5 limitations.** Dashboard and Moderation History remain
+read-only: there are no moderation decisions, assignments, user administration
+or other mutations. The Dashboard reads existing list endpoints and computes
+counts client-side; there is no aggregation endpoint and report/case/user list
+responses are not paginated. Moderation History uses the existing per-user
+endpoint; there is no global moderation history endpoint, search or pagination,
+and the selector is a simple native select. Report `dismissed` status and case
+statuses/priorities remain separate concepts. There are no chart libraries,
+WebSockets, AI features or persisted/offline query cache.
+
 ### Local development CORS
 
 The FastAPI app in `src/trust_safety/api/app.py` allows the exact local Vite
@@ -851,14 +970,18 @@ wildcard origin and no allow-credentials header.
 
 ### Current frontend limitations
 
-- Report Queue, Report Details, Investigation Workspace, Case Management and
-  Case Details load backend data read-only. Dashboard and Moderation History
-  remain placeholders and do not fetch or fabricate data.
+- Dashboard, Report Queue, Report Details, Investigation Workspace, Case
+  Management, Case Details and Moderation History load backend data read-only;
+  they do not fabricate data, and there are no mutation controls.
 - Investigation and case integration is read-only: there are no UI controls for
   creating or editing notes, uploading evidence, creating or associating cases,
   assignment, status/priority changes or other mutations. Evidence references
   are plain text only, and timestamps that cannot be formatted show a safe
   fallback.
+- The Dashboard computes counts from existing unpaginated list endpoints rather
+  than an aggregation endpoint. Moderation History uses the per-user history
+  endpoint with a native select and has no global history view, search or
+  pagination.
 - There is no pagination, WebSockets, AI features or persisted/offline query
   cache.
 - There is no token refresh, persistent login, password reset, registration or
@@ -870,16 +993,20 @@ wildcard origin and no allow-credentials header.
 
 Frontend tests live in `frontend/src/test/` and run with Vitest, jsdom and
 Testing Library using mocked `fetch` and jsdom `sessionStorage`; they do not
-require the Python backend. Twenty-two test files cover environment
-configuration (3 tests), routing and shell behavior including report,
-investigation and case integration (21), the API client (16), token storage
-(6), the authentication provider (20), login/protected routing flows (36), the
-reports service (17), users service (10), investigation service (15), cases
-service (17), query keys (5), report/user hooks (20), investigation hooks (20),
-case hooks (21), the Report Queue page (12), Report Details page and profile
-cards (16), Investigation Workspace page (22), Case Management page (16), Case
-Details page (18), case presentation utilities (10), authentication cache
-isolation (11) and QueryClient setup (2) for 334 tests total.
+require the Python backend. Twenty-nine test files cover environment
+configuration (3 tests), routing and shell behavior including Dashboard,
+report, moderation-history, investigation and case integration (23), the API
+client (16), token storage (6), the authentication provider (20),
+login/protected routing flows (36), the reports service (17), users service
+(16), moderators service (9), moderation-history service (21), investigation
+service (15), cases service (17), query keys (7), report/user hooks (20),
+moderation-history and shared user/moderator hooks (15), investigation hooks
+(20), case hooks (21), the Report Queue page (12), Report Details page and
+profile cards (16), Investigation Workspace page (22), Case Management page
+(16), Case Details page (18), Moderation History page (22), Dashboard page
+(5), case presentation utilities (10), moderation action presentation and
+sorting (9), Dashboard metrics and recent-record utilities (7), authentication
+cache isolation (11) and QueryClient setup (2) for 432 tests total.
 
 ## Running the data layer
 
@@ -1588,6 +1715,28 @@ Screenshots will be added once the frontend workflows are implemented.
 
 ## Project Status
 
+Sprint 7, Part 5 (Dashboard and Moderation History Read Integration): added
+shared user and moderator list services and hooks plus centralized
+`moderators` and `moderationHistory` query-key groups without changing
+existing keys. Implemented the read-only Operations Dashboard with independent
+report, case, user and moderator sources, the required summary metrics, all
+report status, case status and case priority breakdowns, deterministic
+newest-first recent reports and cases, per-section loading/error/Unavailable
+and Retry states with no false zeros, safe timestamps and implemented-page
+shortcuts. Implemented the read-only Moderation History page with URL-driven
+user selection, invalid and repeated `user_id` normalization, visible selected
+ID fallback labels, independent user-list and history states, distinct
+not-found handling, newest-first moderation action tables with report links,
+reinstatement support and safe unknown-action fallbacks. Extended
+authentication cache and routing regression coverage for the new keys and
+pages while preserving stale-session guards. The frontend now has 432 Vitest
+tests across 29 files, with passing typecheck, lint and production build. The
+full backend regression suite passes with 807 tests and 8 opt-in PostgreSQL
+skips; no backend files changed and no new dependencies were added. No
+mutation controls, pagination, WebSockets, AI features, chart libraries or
+Dashboard/moderation-history aggregation endpoints were added. Part 5 awaits
+mentor review and formal sign-off before Sprint 7 Part 6 begins.
+
 Sprint 7, Part 4 (Investigation Workspace and Case Management Read
 Integration): added strict read-only investigation and case services, hooks and
 centralized query keys with defensive timestamp formatting. Added the
@@ -1600,9 +1749,9 @@ tests across 22 files, with passing typecheck, lint and production build. The
 full backend regression suite passes with 807 tests and 8 opt-in PostgreSQL
 skips; no backend files changed and no new dependencies were added. No mutation
 controls, pagination, WebSockets or AI features were added, and evidence
-references remain plain text. Dashboard and Moderation History remain
-placeholders. Part 4 awaits mentor review and formal sign-off before Sprint 7
-Part 5 begins.
+references remain plain text. Dashboard and Moderation History remained
+placeholders at the close of Part 4. Part 4 was reviewed and formally approved
+before Sprint 7 Part 5 began.
 
 Sprint 7, Part 3 (Report Queue and Report Details Read Integration): installed
 `@tanstack/react-query` `5.108.9` as an exact dependency and configured a
@@ -1615,8 +1764,8 @@ guards. The frontend now has 191 Vitest tests across 14 files, with passing
 typecheck, lint and production build. The full backend regression suite passes
 with 807 tests and 8 opt-in PostgreSQL skips; no backend files changed. No
 mutations, pagination, WebSockets, AI features or dashboard/case/investigation/
-moderation-history integration were added. Part 3 awaits mentor review and
-formal sign-off before Sprint 7 Part 4 begins.
+moderation-history integration were added. Part 3 was reviewed and formally
+approved before Sprint 7 Part 4 began.
 
 Sprint 7, Part 2 (API Client and Authentication): added the centralized native
 `fetch` API client (`frontend/src/lib/api/`) with typed errors and a
