@@ -28,7 +28,7 @@ Implemented so far:
 - Opt-in live PostgreSQL API workflow tests for the investigation/case endpoints (skip when `TRUST_SAFETY_TEST_POSTGRESQL_URL` is unset)
 - Moderator credential storage: one Argon2 password hash per moderator in a separate table, provisioned through a CLI setup command (no plaintext passwords stored or seeded)
 - Moderator login endpoint (`POST /api/v1/auth/token`): verifies the stored Argon2 hash and returns a signed, 30-minute JWT bearer token; every other `/api/v1` endpoint requires that token
-- React + TypeScript operations dashboard shell with placeholder routes, centralized API base URL configuration, and routing/accessibility tests (no API calls or login UI yet)
+- React + TypeScript operations dashboard shell, centralized fetch API client, moderator login/logout, session restoration and protected routes backed by the existing bearer-token API (feature pages still use placeholder data)
 
 Longer-term planned capabilities (not implemented yet):
 
@@ -36,7 +36,7 @@ Longer-term planned capabilities (not implemented yet):
 - Further report and case management enhancements
 - Moderation analytics
 - AI-assisted moderation
-- Frontend API integration, authentication UI and operational workflows (Sprint 7 Parts 2–7)
+- Frontend feature data integration and operational workflows (Sprint 7 Parts 3–7)
 
 ## Technology Stack
 
@@ -59,7 +59,7 @@ In use:
 
 Planned (not implemented yet):
 
-- TanStack Query for frontend server-state management (Sprint 7 Part 2)
+- TanStack Query for frontend server-state management (future sprint; intentionally not added in Part 2)
 - Docker
 
 ## Project Architecture
@@ -87,10 +87,12 @@ trust-safety-operations-platform/
 │   ├── src/
 │   │   ├── app/         App entry, router configuration and providers wrapper
 │   │   ├── components/  Layout components and UI primitives
+│   │   ├── features/    Auth UI, route protection, auth API functions and safe redirects
+│   │   ├── lib/         Runtime configuration, native fetch API client and auth events
 │   │   ├── pages/       Route-level placeholder pages
-│   │   ├── lib/         Centralized runtime configuration
+│   │   ├── services/    sessionStorage token storage and AuthProvider state
 │   │   ├── styles/      Global stylesheet
-│   │   ├── test/        Vitest setup and routing/configuration tests
+│   │   ├── test/        Vitest setup, routing, API client, storage and auth tests
 │   │   ├── types/       Vite environment typings
 │   │   └── main.tsx     Browser bootstrap
 │   ├── .env.example     Frontend API base URL example (no secrets)
@@ -411,14 +413,18 @@ API milestone.
 
 The `frontend/` directory contains the Sprint 7 React and TypeScript operations
 dashboard. Part 1 provides the application shell, client-side routing,
-centralized API base URL configuration and placeholder pages; it does not call
-the backend or implement authentication yet.
+centralized API base URL configuration and placeholder pages. Part 2 adds the
+centralized native `fetch` API client, moderator login/logout, session
+restoration and protected routing. Feature pages remain placeholders and do not
+display live report, case, investigation or moderation data yet.
 
 ### Frontend stack
 
 - React 19 and TypeScript with strict checking
 - Vite 8 for development and production builds
-- React Router 7 using `createBrowserRouter`
+- React Router 7 using `createBrowserRouter` and a reusable `ProtectedRoute`
+- Native browser `fetch` behind a centralized API client (no Axios or TanStack Query)
+- React Context authentication provider (no token exposed in React state or context)
 - Plain CSS for a restrained internal-tool layout (no UI framework)
 - Vitest, jsdom and Testing Library for tests
 - ESLint with TypeScript, React Hooks and React Refresh rules
@@ -433,12 +439,15 @@ npm install
 npm run dev
 ```
 
-The development server prints its local URL (by default
-`http://localhost:5173`). The other commands are:
+The development server binds to `http://127.0.0.1:5173` with `strictPort: true`
+(configured in `frontend/vite.config.ts`), which matches the backend CORS
+allow-list. Open `http://127.0.0.1:5173` rather than `localhost`. If port 5173
+is already in use, Vite exits instead of silently switching ports. The other
+commands are:
 
 | Command | Purpose |
 | --- | --- |
-| `npm run dev` | Start the Vite development server |
+| `npm run dev` | Start the Vite development server at `http://127.0.0.1:5173` |
 | `npm run build` | Type-check and build production assets into `frontend/dist/` |
 | `npm run preview` | Preview the production build locally |
 | `npm run typecheck` | Run TypeScript in strict no-emit mode |
@@ -462,34 +471,143 @@ VITE_API_BASE_URL=http://127.0.0.1:8000
 
 `frontend/src/lib/config.ts` reads `import.meta.env.VITE_API_BASE_URL`, trims
 whitespace, removes trailing slashes and exports one centralized
-`API_BASE_URL` constant for future API requests. Every `VITE_` variable is
+`API_BASE_URL` constant used by the API client. Every `VITE_` variable is
 exposed to browser code, so never put secrets, JWT signing keys, passwords or
 private credentials in `.env` or `.env.example`.
 
 ### Routes and application shell
 
-| Route | Page |
-| --- | --- |
-| `/` | Operations Dashboard |
-| `/reports` | Report Queue |
-| `/reports/:reportId` | Report Details |
-| `/investigations` | Investigation Workspace |
-| `/cases` | Case Management |
-| `/cases/:caseId` | Case Details |
-| `/moderation` | Moderation History |
-| `*` | Page Not Found |
+| Route | Access | Page |
+| --- | --- | --- |
+| `/login` | Public (redirects to `/` when already authenticated) | Sign in |
+| `/` | Protected | Operations Dashboard |
+| `/reports` | Protected | Report Queue |
+| `/reports/:reportId` | Protected | Report Details |
+| `/investigations` | Protected | Investigation Workspace |
+| `/cases` | Protected | Case Management |
+| `/cases/:caseId` | Protected | Case Details |
+| `/moderation` | Protected | Moderation History |
+| `*` | Protected shell | Page Not Found |
 
-Every page renders inside `AppShell`, with a persistent sidebar
+`/login` renders a standalone sign-in page outside `AppShell`, with no sidebar
+or protected navigation. Unauthenticated visits to any protected route redirect
+to `/login` and preserve the safe internal destination (path, query and hash)
+for return after sign-in.
+
+Every protected page renders inside `AppShell`, with a persistent sidebar
 (`Trust & Safety Operations`), a skip link to the main content, a semantic
 `<main>` landmark, keyboard-accessible `NavLink` navigation that exposes
-`aria-current="page"` on the active section, and a responsive layout for
-desktop and tablet widths. Detail routes keep their parent navigation link
-active.
+`aria-current="page"` on the active section, a **Sign out** button in the
+sidebar footer, and a responsive layout for desktop and tablet widths. Detail
+routes keep their parent navigation link active. Unknown routes stay inside the
+protected shell and render Not Found for authenticated moderators.
 
-The pages are intentionally placeholders that state their feature is awaiting
-implementation. They do not fetch, mock or fabricate backend data; detail
-routes display only the URL parameter and explicitly state that no backend
-record is loaded.
+The feature pages are intentionally placeholders that state their feature is
+awaiting implementation. They do not fetch, mock or fabricate backend data;
+detail routes display only the URL parameter and explicitly state that no
+backend record is loaded.
+
+### API client and authentication
+
+**API client.** `frontend/src/lib/api/apiClient.ts` wraps native `fetch` using
+the centralized `API_BASE_URL`. It supports `GET`, `POST`, `PATCH` and `DELETE`
+requests, JSON bodies (`{ kind: "json", value }`) and
+`application/x-www-form-urlencoded` bodies (`{ kind: "form", value }`), plus
+query parameters encoded with `URLSearchParams`. Request paths must be relative
+API paths; absolute URLs, protocol-relative paths, backslashes, query/fragment
+strings inside the path and cross-origin URLs are rejected before any request.
+Protected requests inject `Authorization: Bearer <token>` from `sessionStorage`
+unless `auth: false` is passed for public requests such as login.
+
+Responses, empty bodies and errors are normalized:
+
+- `204`/`205` and empty `2xx` bodies resolve to `undefined`; invalid JSON
+  throws an `ApiError`.
+- Non-2xx responses throw a typed `ApiError` with HTTP status, safe message,
+  optional backend `detail` for `4xx` responses and a safe request path. `5xx`
+  responses always use a generic message and never expose raw backend details.
+- Network failures throw `ApiNetworkError`; malformed login or session
+  verification responses throw `ApiContractError`.
+- The client never logs requests or tokens, never retries automatically, and
+  error messages or paths never include tokens, passwords or headers. Login is
+  a single `POST` and is never retried.
+
+**Login and session restoration.** `authApi.login()` sends
+`POST /api/v1/auth/token` with a JSON `{"username", "password"}` body and
+validates the `{"access_token", "token_type": "bearer"}` response. The login
+page (`/login`, outside `AppShell`) provides accessible required username and
+password fields, trims the username without trimming the password, disables
+submission while signing in, shows safe errors, clears the password after
+success and redirects to a validated internal destination. The backend
+authentication contract is unchanged.
+
+After login and on startup when a stored token exists, the provider verifies
+the session with `GET /api/v1/moderators`. A successful verification is
+required before the app becomes authenticated, so protected content is never
+rendered while verification is pending. Only the token is stored — never the
+username or password — and the token is not placed in React state or exposed
+through the authentication context.
+
+**Token storage.** The token lives in `window.sessionStorage` under the fixed
+key `trust_safety_access_token`. `getToken`, `setToken`, `clearToken` and
+`hasToken` reject blank or whitespace-only tokens and never log or expose the
+value. Storage failure is distinguished from an absent token: unavailable
+storage surfaces a safe "Browser storage unavailable" state with a retry action
+instead of silently treating the user as logged out.
+
+**Session expiry and access denial.**
+
+- A protected request that receives `401` emits an unauthorized event tied to
+  the current authentication generation. The provider clears the token only if
+  the event belongs to the active session (a stale response from an earlier
+  login cannot clear a newer session), then redirects to `/login` while
+  preserving the safe internal destination and showing a session-expired
+  notice.
+- `403` is treated as access denied, not as an expired token: it does not emit
+  the unauthorized event or cause a redirect loop. A login or restoration
+  `403` shows the inactive-account access-denied alert on `/login` (the
+  backend's `403` case for an inactive moderator).
+- If verification fails because the backend is unreachable or returns `5xx`,
+  the token is kept, the user is not marked authenticated, protected content is
+  not rendered, and an "Unable to verify your session" screen offers retry or
+  sign out.
+- Signing out clears the stored token and authentication state and returns to
+  `/login`.
+
+**Safe return destinations.** Return paths are accepted only as internal
+single-slash paths. Absolute URLs (`https://example.com`), protocol-relative
+paths (`//example.com`), backslashes, control characters and `/login` paths are
+rejected and fall back to `/`. Authenticated visits to `/login` redirect to `/`.
+
+**Token storage limitation.** Because the token is stored in `sessionStorage`,
+it lasts for the lifetime of the browser tab and is cleared when the tab
+closes; login is not persistent across browser sessions. `sessionStorage` is
+readable by any JavaScript running in the same origin, so a successful XSS
+attack could steal the token. HttpOnly cookies, Content Security Policy and a
+strict production deployment are not part of this milestone.
+
+### Local development CORS
+
+The FastAPI app in `src/trust_safety/api/app.py` allows the exact local Vite
+development origin `http://127.0.0.1:5173` so browser requests from the
+frontend can reach the API:
+
+```python
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://127.0.0.1:5173"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_headers=["Authorization", "Content-Type"],
+)
+```
+
+No wildcard origin is used, credentials are disabled, and authentication
+behavior is unchanged. Preflight and actual requests from unapproved origins
+(including `http://localhost:5173` and `https://example.com`) do not receive
+CORS allow headers. `tests/test_api_cors.py` adds 7 backend tests covering
+allowed-origin preflight and actual requests, unapproved-origin rejection, no
+wildcard origin and no allow-credentials header.
 
 ### Frontend and backend workflow
 
@@ -498,17 +616,35 @@ record is loaded.
    set `TRUST_SAFETY_JWT_SECRET`, initialize and seed the database, provision a
    moderator credential if needed, and run
    `uvicorn trust_safety.main:app --app-dir src --reload`.
-2. In a second terminal run `cd frontend` and `npm run dev`, then open the Vite
-   URL. In Part 1 the frontend makes no API requests; `API_BASE_URL` and
-   `VITE_API_BASE_URL` are ready for Part 2.
+2. In a second terminal run `cd frontend` and `npm run dev`, then open
+   `http://127.0.0.1:5173`. Sign in at `/login` with the provisioned moderator
+   username and password. The frontend calls `POST /api/v1/auth/token` with
+   JSON credentials, stores the returned token in tab-scoped `sessionStorage`,
+   and verifies the session with `GET /api/v1/moderators` before showing the
+   protected dashboard.
 3. Run frontend checks from `frontend/` with `npm run typecheck`,
    `npm run lint`, `npm test` and `npm run build`. Run backend tests with the
    Python commands in [Running the tests](#running-the-tests). Neither test
    suite requires the other side to be running.
 
-Frontend tests live in `frontend/src/test/` and use `createMemoryRouter` with
-the exported `appRoutes` from `frontend/src/app/router.tsx`, so they never
-depend on a running backend.
+### Current frontend limitations
+
+- Feature pages do not yet load report, case, investigation, moderation or
+  dashboard data; server-state management with TanStack Query is out of scope
+  for Part 2.
+- There is no token refresh, persistent login, password reset, registration or
+  role-based UI permission handling.
+- CORS allows only `http://127.0.0.1:5173`; configurable origins for other
+  environments and production deployment are not implemented.
+- `sessionStorage` tokens are tab-scoped and readable by same-origin
+  JavaScript (see the token storage limitation above).
+
+Frontend tests live in `frontend/src/test/` and run with Vitest, jsdom and
+Testing Library using mocked `fetch` and jsdom `sessionStorage`; they do not
+require the Python backend. The six test files cover configuration
+normalization (3 tests), existing routing and shell behavior (18), the API
+client (16), token storage (6), the authentication provider (17) and
+login/protected routing flows (36) for 96 tests total.
 
 ## Running the data layer
 
@@ -1040,7 +1176,7 @@ it also stays available while the signing secret is missing or invalid. The
 login endpoint must likewise stay public because it is how a caller obtains a
 token. Every data-bearing or state-changing endpoint requires authentication.
 
-Run the authentication tests:
+Run the authentication and CORS tests:
 
 ```powershell
 python -m unittest discover -s tests -p "test_password.py" -v
@@ -1048,6 +1184,7 @@ python -m unittest discover -s tests -p "test_token.py" -v
 python -m unittest discover -s tests -p "test_auth_service.py" -v
 python -m unittest discover -s tests -p "test_api_auth.py" -v
 python -m unittest discover -s tests -p "test_api_security.py" -v
+python -m unittest discover -s tests -p "test_api_cors.py" -v
 ```
 
 ## Running the tests
@@ -1075,7 +1212,10 @@ shared request session; a sweep over every non-public operation in the
 OpenAPI contract confirming it rejects a missing token; generic `500` bodies
 for unexpected read failures; `/health` staying public when the signing
 secret is missing; moderator read endpoints never exposing credential data;
-and no passwords, hashes or tokens in captured logs). The tests authenticate
+and no passwords, hashes or tokens in captured logs). `tests/test_api_cors.py`
+adds 7 tests covering allowed-origin preflight and actual requests for the
+local frontend origin and rejection of unapproved origins without a wildcard
+or credentials. The tests authenticate
 through the seeded active
 moderators with tokens signed under a temporary test secret. The credential
 storage suite lives in `tests/test_credential_repository.py`,
@@ -1131,9 +1271,9 @@ set. With the variable unset, the module runs its 5 configuration tests and
 skips the 8 live classes (`OK (skipped=8)`); the live PostgreSQL additions are
 not claimed as live-verified in this environment.
 
-Frontend tests run separately from `frontend/` with `npm test` (Vitest); see
-[Frontend development](#frontend-development). They use `createMemoryRouter`
-and do not require the Python backend.
+Frontend tests run separately from `frontend/` with `npm test` (Vitest). They
+mock `fetch`, use jsdom `sessionStorage` and `createMemoryRouter`, and do not
+require the Python backend. See [Frontend development](#frontend-development).
 
 ## Manual security verification
 
@@ -1213,6 +1353,21 @@ Screenshots will be added once the frontend workflows are implemented.
 
 ## Project Status
 
+Sprint 7, Part 2 (API Client and Authentication): added the centralized native
+`fetch` API client (`frontend/src/lib/api/`) with typed errors and a
+session-generation unauthorized event registry; tab-scoped `sessionStorage`
+token storage and an `AuthProvider` with session restoration, retry, expiry and
+access-denied handling; the public `/login` page, reusable protected routing and
+safe return-destination validation; sidebar sign-out; and the narrowly
+authorized local CORS middleware for `http://127.0.0.1:5173` with 7 backend
+CORS tests in `tests/test_api_cors.py`. The frontend now has 96 Vitest tests
+across six files, with passing typecheck, lint and production build. The full
+backend regression suite passes with 807 tests and
+8 opt-in PostgreSQL skips. No backend authentication behavior,
+other backend functionality, new frontend dependencies, TanStack Query or
+feature-data integration changed. Part 2 awaits mentor review and formal
+sign-off before Sprint 7 Part 3 begins.
+
 Sprint 7, Part 1 (Frontend Architecture and Project Setup): added the
 `frontend/` React and TypeScript application built with Vite and React Router.
 It includes the operations shell (persistent sidebar, page header, skip link,
@@ -1224,7 +1379,7 @@ Found recovery, configuration normalization and landmarks. No backend files,
 API requests, authentication, TanStack Query provider or unused feature
 directories were added. Frontend build, typecheck, lint and tests pass; the
 backend regression suite remains at 800 tests with 8 opt-in PostgreSQL skips.
-Part 1 awaits mentor review of the GitHub diff before Sprint 7 Part 2 begins.
+Part 1 was reviewed and formally approved before Sprint 7 Part 2 began.
 
 Sprint 6, Part 6 (Integration Testing and Documentation): end-to-end integration
 coverage and completed backend documentation for the investigation and case
