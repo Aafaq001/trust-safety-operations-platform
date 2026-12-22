@@ -87,13 +87,78 @@ describe("application routes", () => {
     ).toHaveAttribute("href", "/reports");
   });
 
-  it("shows case detail route parameters without claiming backend data", async () => {
+  it("loads investigation workspace notes and evidence through the app shell", async () => {
+    await renderAppAt("/investigations?report_id=101");
+
+    const summary = await screen.findByRole("region", {
+      name: "Report information",
+    });
+    expect(within(summary).getByText("101")).toBeInTheDocument();
+
+    const notes = await screen.findByRole("region", {
+      name: "Investigation notes",
+    });
+    expect(
+      await within(notes).findByText(
+        "Initial review confirms the reported thread.",
+      ),
+    ).toBeInTheDocument();
+
+    const evidence = screen.getByRole("region", { name: "Evidence" });
+    expect(
+      await within(evidence).findByText("https://example.com/evidence/1"),
+    ).toBeInTheDocument();
+  });
+
+  it("shows an invalid case ID state for non-numeric detail routes", async () => {
     await renderAppAt("/cases/case-456");
 
-    expect(screen.getByText(/route parameter "case-456"/)).toBeInTheDocument();
     expect(
-      screen.getByText(/No backend case data is loaded/),
+      screen.getByRole("heading", { level: 2, name: "Invalid case ID" }),
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "The case address must contain a positive whole-number case ID.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Back to Case Management" }),
+    ).toHaveAttribute("href", "/cases");
+    expect(
+      screen.queryByText(/route parameter "case-456"/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/No backend case data is loaded/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("loads case details and activity through the app shell", async () => {
+    await renderAppAt("/cases/456");
+
+    const summary = await screen.findByRole("region", {
+      name: "Case information",
+    });
+    expect(within(summary).getByText("456")).toBeInTheDocument();
+    expect(
+      within(summary).getByText("Coordinated harassment review"),
+    ).toBeInTheDocument();
+    expect(within(summary).getByText("Open")).toBeInTheDocument();
+
+    const activity = await screen.findByRole("region", {
+      name: "Case activity",
+    });
+    expect(
+      await within(activity).findByRole("article", {
+        name: "Case event 901: Case created",
+      }),
+    ).toBeInTheDocument();
+
+    const associated = await screen.findByRole("region", {
+      name: "Associated reports",
+    });
+    expect(
+      within(associated).getByRole("link", { name: "View report 101" }),
+    ).toHaveAttribute("href", "/reports/101");
   });
 
   it.each(["/unknown", "/reports/report-123/edit"])(

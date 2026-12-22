@@ -19,6 +19,7 @@ import {
   jsonResponse,
   mockAuthenticatedFetch,
 } from "./testAuth";
+import { makeCase } from "./testFixtures";
 
 function installFetchMock() {
   const fetchMock = vi.fn<typeof fetch>();
@@ -502,13 +503,15 @@ describe("protected routing and session states", () => {
     const fetchMock = installFetchMock();
     fetchMock
       .mockResolvedValueOnce(jsonResponse([TEST_MODERATOR]))
+      .mockResolvedValueOnce(jsonResponse([makeCase()]))
       .mockResolvedValueOnce(
         jsonResponse({
           access_token: "second-session-token",
           token_type: "bearer",
         }),
       )
-      .mockResolvedValueOnce(jsonResponse([TEST_MODERATOR]));
+      .mockResolvedValueOnce(jsonResponse([TEST_MODERATOR]))
+      .mockResolvedValueOnce(jsonResponse([makeCase()]));
     const router = renderRoutes(["/cases?filter=open#top"]);
 
     expect(
@@ -516,6 +519,9 @@ describe("protected routing and session states", () => {
         level: 1,
         name: "Case Management",
       }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText("Coordinated harassment review"),
     ).toBeInTheDocument();
 
     act(() => {
@@ -549,10 +555,19 @@ describe("protected routing and session states", () => {
         name: "Case Management",
       }),
     ).toBeInTheDocument();
+    expect(
+      await screen.findByText("Coordinated harassment review"),
+    ).toBeInTheDocument();
     expect(router.state.location.search).toBe("?filter=open");
     expect(router.state.location.hash).toBe("#top");
     expect(getToken()).toBe("second-session-token");
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(String(fetchMock.mock.calls[1][0])).toBe(
+      "http://127.0.0.1:8000/api/v1/cases",
+    );
+    expect(String(fetchMock.mock.calls[4][0])).toBe(
+      "http://127.0.0.1:8000/api/v1/cases",
+    );
   });
 
   it("clears the session on logout and returns to the login page", async () => {

@@ -16,7 +16,14 @@ import {
   deferred,
   jsonResponse,
 } from "./testAuth";
-import { makeReport, makeUser } from "./testFixtures";
+import {
+  makeCase,
+  makeCaseEvent,
+  makeInvestigationNote,
+  makeReport,
+  makeReportEvidence,
+  makeUser,
+} from "./testFixtures";
 
 function renderAuth(queryClient: QueryClient = createQueryClient()) {
   function Wrapper({ children }: { children: ReactNode }) {
@@ -61,6 +68,40 @@ function seedCache(queryClient: QueryClient) {
   queryClient.setQueryData(queryKeys.reports.list(), [makeReport()]);
   queryClient.setQueryData(queryKeys.reports.detail(101), makeReport());
   queryClient.setQueryData(queryKeys.users.detail(11), makeUser());
+  queryClient.setQueryData(queryKeys.investigation.notes(101), [
+    makeInvestigationNote(),
+  ]);
+  queryClient.setQueryData(queryKeys.investigation.evidence(101), [
+    makeReportEvidence(),
+  ]);
+  queryClient.setQueryData(queryKeys.cases.list(), [makeCase()]);
+  queryClient.setQueryData(queryKeys.cases.detail(456), makeCase());
+  queryClient.setQueryData(queryKeys.cases.events(456), [makeCaseEvent()]);
+}
+
+function expectCacheSeeded(queryClient: QueryClient) {
+  expect(queryClient.getQueryData(queryKeys.reports.list())).toEqual([
+    makeReport(),
+  ]);
+  expect(queryClient.getQueryData(queryKeys.reports.detail(101))).toEqual(
+    makeReport(),
+  );
+  expect(queryClient.getQueryData(queryKeys.users.detail(11))).toEqual(
+    makeUser(),
+  );
+  expect(queryClient.getQueryData(queryKeys.investigation.notes(101))).toEqual([
+    makeInvestigationNote(),
+  ]);
+  expect(queryClient.getQueryData(queryKeys.investigation.evidence(101))).toEqual(
+    [makeReportEvidence()],
+  );
+  expect(queryClient.getQueryData(queryKeys.cases.list())).toEqual([makeCase()]);
+  expect(queryClient.getQueryData(queryKeys.cases.detail(456))).toEqual(
+    makeCase(),
+  );
+  expect(queryClient.getQueryData(queryKeys.cases.events(456))).toEqual([
+    makeCaseEvent(),
+  ]);
 }
 
 function expectCacheCleared(queryClient: QueryClient) {
@@ -68,6 +109,15 @@ function expectCacheCleared(queryClient: QueryClient) {
   expect(queryClient.getQueryData(queryKeys.reports.list())).toBeUndefined();
   expect(queryClient.getQueryData(queryKeys.reports.detail(101))).toBeUndefined();
   expect(queryClient.getQueryData(queryKeys.users.detail(11))).toBeUndefined();
+  expect(
+    queryClient.getQueryData(queryKeys.investigation.notes(101)),
+  ).toBeUndefined();
+  expect(
+    queryClient.getQueryData(queryKeys.investigation.evidence(101)),
+  ).toBeUndefined();
+  expect(queryClient.getQueryData(queryKeys.cases.list())).toBeUndefined();
+  expect(queryClient.getQueryData(queryKeys.cases.detail(456))).toBeUndefined();
+  expect(queryClient.getQueryData(queryKeys.cases.events(456))).toBeUndefined();
 }
 
 describe("AuthProvider cache isolation", () => {
@@ -81,7 +131,7 @@ describe("AuthProvider cache isolation", () => {
     await waitForStatus(result, "authenticated");
 
     seedCache(queryClient);
-    expect(queryClient.getQueryData(queryKeys.reports.list())).toBeDefined();
+    expectCacheSeeded(queryClient);
     expect(clearSpy).not.toHaveBeenCalled();
 
     act(() => {
@@ -135,8 +185,13 @@ describe("AuthProvider cache isolation", () => {
     });
     expect(result.current.status).toBe("authenticated");
 
-    const cachedReport = makeReport({ id: 505 });
-    queryClient.setQueryData(queryKeys.reports.detail(505), cachedReport);
+    seedCache(queryClient);
+    const newerCase = makeCase({ id: 505 });
+    const newerCaseEvents = [
+      makeCaseEvent({ id: 950, case_id: 505, event_type: "case_created" }),
+    ];
+    queryClient.setQueryData(queryKeys.cases.detail(505), newerCase);
+    queryClient.setQueryData(queryKeys.cases.events(505), newerCaseEvents);
     const clearSpy = vi.spyOn(queryClient, "clear");
 
     act(() => {
@@ -144,8 +199,12 @@ describe("AuthProvider cache isolation", () => {
     });
 
     expect(clearSpy).not.toHaveBeenCalled();
-    expect(queryClient.getQueryData(queryKeys.reports.detail(505))).toEqual(
-      cachedReport,
+    expectCacheSeeded(queryClient);
+    expect(queryClient.getQueryData(queryKeys.cases.detail(505))).toEqual(
+      newerCase,
+    );
+    expect(queryClient.getQueryData(queryKeys.cases.events(505))).toEqual(
+      newerCaseEvents,
     );
     expect(result.current.status).toBe("authenticated");
     expect(getToken()).toBe("new-session-token");
@@ -305,7 +364,7 @@ describe("AuthProvider cache isolation", () => {
     await waitForStatus(result, "unauthenticated");
 
     seedCache(queryClient);
-    expect(queryClient.getQueryData(queryKeys.reports.list())).toBeDefined();
+    expectCacheSeeded(queryClient);
     const clearSpy = vi.spyOn(queryClient, "clear");
 
     let loginPromise: Promise<void> = Promise.resolve();
@@ -395,7 +454,21 @@ describe("AuthProvider cache isolation", () => {
     expect(getToken()).toBe("newer-session-token");
 
     const newerReport = makeReport({ id: 909 });
+    const newerCase = makeCase({ id: 909 });
+    const newerNotes = [
+      makeInvestigationNote({ id: 771, report_id: 909 }),
+    ];
+    const newerEvidence = [
+      makeReportEvidence({ id: 871, report_id: 909 }),
+    ];
+    const newerEvents = [
+      makeCaseEvent({ id: 971, case_id: 909, event_type: "report_added" }),
+    ];
     queryClient.setQueryData(queryKeys.reports.detail(909), newerReport);
+    queryClient.setQueryData(queryKeys.cases.detail(909), newerCase);
+    queryClient.setQueryData(queryKeys.investigation.notes(909), newerNotes);
+    queryClient.setQueryData(queryKeys.investigation.evidence(909), newerEvidence);
+    queryClient.setQueryData(queryKeys.cases.events(909), newerEvents);
     const clearSpy = vi.spyOn(queryClient, "clear");
 
     await act(async () => {
@@ -408,6 +481,18 @@ describe("AuthProvider cache isolation", () => {
     expect(clearSpy).not.toHaveBeenCalled();
     expect(queryClient.getQueryData(queryKeys.reports.detail(909))).toEqual(
       newerReport,
+    );
+    expect(queryClient.getQueryData(queryKeys.cases.detail(909))).toEqual(
+      newerCase,
+    );
+    expect(queryClient.getQueryData(queryKeys.investigation.notes(909))).toEqual(
+      newerNotes,
+    );
+    expect(
+      queryClient.getQueryData(queryKeys.investigation.evidence(909)),
+    ).toEqual(newerEvidence);
+    expect(queryClient.getQueryData(queryKeys.cases.events(909))).toEqual(
+      newerEvents,
     );
     expect(getToken()).toBe("newer-session-token");
     expect(result.current.status).toBe("authenticated");
@@ -444,7 +529,17 @@ describe("AuthProvider cache isolation", () => {
     expect(getToken()).toBe("newer-session-token");
 
     const newerReport = makeReport({ id: 910 });
+    const newerCase = makeCase({ id: 910 });
+    const newerEvents = [
+      makeCaseEvent({ id: 972, case_id: 910, event_type: "case_created" }),
+    ];
+    const newerNotes = [
+      makeInvestigationNote({ id: 772, report_id: 910 }),
+    ];
     queryClient.setQueryData(queryKeys.reports.detail(910), newerReport);
+    queryClient.setQueryData(queryKeys.cases.list(), [newerCase]);
+    queryClient.setQueryData(queryKeys.cases.events(910), newerEvents);
+    queryClient.setQueryData(queryKeys.investigation.notes(910), newerNotes);
     const clearSpy = vi.spyOn(queryClient, "clear");
 
     await act(async () => {
@@ -460,6 +555,15 @@ describe("AuthProvider cache isolation", () => {
     expect(clearSpy).not.toHaveBeenCalled();
     expect(queryClient.getQueryData(queryKeys.reports.detail(910))).toEqual(
       newerReport,
+    );
+    expect(queryClient.getQueryData(queryKeys.cases.list())).toEqual([
+      newerCase,
+    ]);
+    expect(queryClient.getQueryData(queryKeys.cases.events(910))).toEqual(
+      newerEvents,
+    );
+    expect(queryClient.getQueryData(queryKeys.investigation.notes(910))).toEqual(
+      newerNotes,
     );
     expect(getToken()).toBe("newer-session-token");
     expect(result.current.status).toBe("authenticated");

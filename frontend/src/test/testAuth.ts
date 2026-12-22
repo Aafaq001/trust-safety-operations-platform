@@ -1,6 +1,13 @@
 import { vi } from "vitest";
 import { setToken } from "../services/auth/authStorage";
-import { makeReport, makeUser } from "./testFixtures";
+import {
+  makeCase,
+  makeCaseEvent,
+  makeInvestigationNote,
+  makeReport,
+  makeReportEvidence,
+  makeUser,
+} from "./testFixtures";
 
 export const TEST_SESSION_TOKEN = "test-session-token";
 export const TEST_MODERATOR = {
@@ -60,6 +67,25 @@ export function mockAuthenticatedFetch() {
       });
     }
 
+    const reportNotesMatch = /^\/api\/v1\/reports\/([1-9]\d*)\/notes$/.exec(
+      parsedUrl.pathname,
+    );
+    if (reportNotesMatch) {
+      const reportId = Number(reportNotesMatch[1]);
+      return jsonResponse([
+        makeInvestigationNote({ report_id: reportId }),
+      ]);
+    }
+
+    const reportEvidenceMatch =
+      /^\/api\/v1\/reports\/([1-9]\d*)\/evidence$/.exec(parsedUrl.pathname);
+    if (reportEvidenceMatch) {
+      const reportId = Number(reportEvidenceMatch[1]);
+      return jsonResponse([
+        makeReportEvidence({ report_id: reportId }),
+      ]);
+    }
+
     const reportMatch = /^\/api\/v1\/reports\/([1-9]\d*)$/.exec(
       parsedUrl.pathname,
     );
@@ -69,6 +95,33 @@ export function mockAuthenticatedFetch() {
         status: 200,
         headers: { "Content-Type": "application/json" },
       });
+    }
+
+    if (parsedUrl.pathname === "/api/v1/cases") {
+      return jsonResponse([makeCase()]);
+    }
+
+    const caseEventsMatch = /^\/api\/v1\/cases\/([1-9]\d*)\/events$/.exec(
+      parsedUrl.pathname,
+    );
+    if (caseEventsMatch) {
+      const caseId = Number(caseEventsMatch[1]);
+      return jsonResponse([
+        makeCaseEvent({ case_id: caseId }),
+        makeCaseEvent({
+          id: 902,
+          case_id: caseId,
+          event_type: "report_added",
+          details: { report_id: 101 },
+          created_at: "2026-08-12T09:05:00Z",
+        }),
+      ]);
+    }
+
+    const caseMatch = /^\/api\/v1\/cases\/([1-9]\d*)$/.exec(parsedUrl.pathname);
+    if (caseMatch) {
+      const caseId = Number(caseMatch[1]);
+      return jsonResponse(makeCase({ id: caseId }));
     }
 
     const userMatch = /^\/api\/v1\/users\/([1-9]\d*)$/.exec(parsedUrl.pathname);
