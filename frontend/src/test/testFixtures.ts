@@ -6,6 +6,7 @@ import type {
   InvestigationNote,
   ReportEvidence,
 } from "../features/investigation/types/investigation";
+import type { ModerationAction } from "../features/moderation-history/types/moderationAction";
 import type { Report } from "../features/reports/types/report";
 import type { User } from "../features/users/types/user";
 
@@ -105,4 +106,20 @@ export function makeCaseEvent(
   overrides: Partial<CaseEvent> = {},
 ): CaseEvent {
   return { ...TEST_CASE_EVENT, ...overrides };
+}
+
+export const TEST_MODERATION_ACTION: ModerationAction = {
+  id: 301,
+  user_id: 11,
+  moderator_id: 2001,
+  report_id: 101,
+  action: "warning",
+  reason: "Confirmed policy violation after review.",
+  created_at: "2026-08-14T12:00:00Z",
+};
+
+export function makeModerationAction(
+  overrides: Partial<ModerationAction> = {},
+): ModerationAction {
+  return { ...TEST_MODERATION_ACTION, ...overrides };
 }
