@@ -14,7 +14,7 @@ import {
 } from "../lib/api/authEvents";
 import { AuthProvider } from "../services/auth/AuthProvider";
 import { getToken, setToken } from "../services/auth/authStorage";
-import { TEST_MODERATOR, jsonResponse } from "./testAuth";
+import { TEST_MODERATOR, deferred, jsonResponse } from "./testAuth";
 
 function AuthWrapper({ children }: { children: ReactNode }) {
   return <AuthProvider>{children}</AuthProvider>;
@@ -405,6 +405,141 @@ describe("AuthProvider login and logout", () => {
     expect(result.current.isAuthenticated).toBe(false);
     expect(result.current.notice).toBeNull();
     expect(getToken()).toBeNull();
+  });
+});
+
+describe("AuthProvider stale login attempts", () => {
+  it("does not store a token when logout happens while login is pending", async () => {
+    const fetchMock = installFetchMock();
+    const loginResponse = deferred<Response>();
+    fetchMock.mockReturnValueOnce(loginResponse.promise);
+    const { result } = renderAuth();
+    await waitForStatus(result, "unauthenticated");
+
+    let loginPromise: Promise<void> = Promise.resolve();
+    act(() => {
+      loginPromise = result.current.login("mod_sarah", "correct password");
+    });
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    act(() => {
+      result.current.logout();
+    });
+    expect(result.current.status).toBe("unauthenticated");
+    expect(getToken()).toBeNull();
+
+    await act(async () => {
+      loginResponse.resolve(
+        jsonResponse({
+          access_token: "stale-login-token",
+          token_type: "bearer",
+        }),
+      );
+      await loginPromise;
+    });
+
+    expect(getToken()).toBeNull();
+    expect(result.current.status).toBe("unauthenticated");
+    expect(result.current.isAuthenticated).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("prevents an older login attempt from overwriting a newer session token", async () => {
+    const fetchMock = installFetchMock();
+    const olderLoginResponse = deferred<Response>();
+    fetchMock
+      .mockReturnValueOnce(olderLoginResponse.promise)
+      .mockResolvedValueOnce(
+        jsonResponse({
+          access_token: "newer-session-token",
+          token_type: "bearer",
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse([TEST_MODERATOR]));
+    const { result } = renderAuth();
+    await waitForStatus(result, "unauthenticated");
+
+    let olderLogin: Promise<void> = Promise.resolve();
+    act(() => {
+      olderLogin = result.current.login("mod_sarah", "older password");
+    });
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    await act(async () => {
+      await result.current.login("mod_sarah", "newer password");
+    });
+
+    expect(result.current.status).toBe("authenticated");
+    expect(getToken()).toBe("newer-session-token");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      olderLoginResponse.resolve(
+        jsonResponse({
+          access_token: "older-session-token",
+          token_type: "bearer",
+        }),
+      );
+      await olderLogin;
+    });
+
+    expect(getToken()).toBe("newer-session-token");
+    expect(result.current.status).toBe("authenticated");
+    expect(result.current.isAuthenticated).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("prevents a stale login verification failure from clearing a newer session", async () => {
+    const fetchMock = installFetchMock();
+    const olderVerificationResponse = deferred<Response>();
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({
+          access_token: "older-verification-token",
+          token_type: "bearer",
+        }),
+      )
+      .mockReturnValueOnce(olderVerificationResponse.promise)
+      .mockResolvedValueOnce(
+        jsonResponse({
+          access_token: "newer-session-token",
+          token_type: "bearer",
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse([TEST_MODERATOR]));
+    const { result } = renderAuth();
+    await waitForStatus(result, "unauthenticated");
+
+    let olderLogin: Promise<void> = Promise.resolve();
+    act(() => {
+      olderLogin = result.current.login("mod_sarah", "older password");
+    });
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+    expect(getToken()).toBe("older-verification-token");
+
+    await act(async () => {
+      await result.current.login("mod_sarah", "newer password");
+    });
+    expect(result.current.status).toBe("authenticated");
+    expect(getToken()).toBe("newer-session-token");
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+
+    await act(async () => {
+      olderVerificationResponse.resolve(
+        jsonResponse({ detail: "Invalid or expired access token." }, 401),
+      );
+      await olderLogin;
+    });
+
+    expect(getToken()).toBe("newer-session-token");
+    expect(result.current.status).toBe("authenticated");
+    expect(result.current.isAuthenticated).toBe(true);
   });
 });
 

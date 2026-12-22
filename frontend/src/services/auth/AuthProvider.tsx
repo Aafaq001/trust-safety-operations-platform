@@ -152,6 +152,10 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
       const tokenResponse = await authApi.login({ username, password });
 
+      if (!mountedRef.current || attemptId !== attemptRef.current) {
+        return;
+      }
+
       if (!setToken(tokenResponse.access_token)) {
         advanceAuthGeneration();
         if (mountedRef.current && attemptId === attemptRef.current) {
@@ -169,6 +173,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
       try {
         await authApi.verifySession();
       } catch (error) {
+        if (!mountedRef.current || attemptId !== attemptRef.current) {
+          return;
+        }
         if (error instanceof ApiError && error.status === 401) {
           clearToken();
           advanceAuthGeneration();

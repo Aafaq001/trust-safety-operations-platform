@@ -546,7 +546,8 @@ the session with `GET /api/v1/moderators`. A successful verification is
 required before the app becomes authenticated, so protected content is never
 rendered while verification is pending. Only the token is stored — never the
 username or password — and the token is not placed in React state or exposed
-through the authentication context.
+through the authentication context. Logout or a newer login attempt invalidates
+any in-flight login before it can store a token or alter a newer session.
 
 **Token storage.** The token lives in `window.sessionStorage` under the fixed
 key `trust_safety_access_token`. `getToken`, `setToken`, `clearToken` and
@@ -643,8 +644,8 @@ Frontend tests live in `frontend/src/test/` and run with Vitest, jsdom and
 Testing Library using mocked `fetch` and jsdom `sessionStorage`; they do not
 require the Python backend. The six test files cover configuration
 normalization (3 tests), existing routing and shell behavior (18), the API
-client (16), token storage (6), the authentication provider (17) and
-login/protected routing flows (36) for 96 tests total.
+client (16), token storage (6), the authentication provider (20) and
+login/protected routing flows (36) for 99 tests total.
 
 ## Running the data layer
 
@@ -1360,7 +1361,7 @@ token storage and an `AuthProvider` with session restoration, retry, expiry and
 access-denied handling; the public `/login` page, reusable protected routing and
 safe return-destination validation; sidebar sign-out; and the narrowly
 authorized local CORS middleware for `http://127.0.0.1:5173` with 7 backend
-CORS tests in `tests/test_api_cors.py`. The frontend now has 96 Vitest tests
+CORS tests in `tests/test_api_cors.py`. The frontend now has 99 Vitest tests
 across six files, with passing typecheck, lint and production build. The full
 backend regression suite passes with 807 tests and
 8 opt-in PostgreSQL skips. No backend authentication behavior,
