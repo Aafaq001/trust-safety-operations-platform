@@ -589,13 +589,16 @@ a {
 }
 
 .case-table__title {
+  min-width: 180px;
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .case-table__description {
   min-width: 220px;
   max-width: 300px;
   white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .case-table__description--empty {
