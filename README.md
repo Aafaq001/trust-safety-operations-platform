@@ -542,7 +542,9 @@ history request.
 the centralized `API_BASE_URL`. It supports `GET`, `POST`, `PATCH` and `DELETE`
 requests, JSON bodies (`{ kind: "json", value }`) and
 `application/x-www-form-urlencoded` bodies (`{ kind: "form", value }`), plus
-query parameters encoded with `URLSearchParams`. Request paths must be relative
+query parameters encoded with `URLSearchParams`. Public `get`, `post`, `patch`
+and `del` helpers all delegate to the same internal `request()` pipeline;
+`del` sends `DELETE` without a body. Request paths must be relative
 API paths; absolute URLs, protocol-relative paths, backslashes, query/fragment
 strings inside the path and cross-origin URLs are rejected before any request.
 Protected requests inject `Authorization: Bearer <token>` from `sessionStorage`
@@ -639,20 +641,29 @@ directly and no server data is copied into component state.
 deterministic, credential-free keys for all report lists, filtered status
 lists, report details, users and user details. Report status filtering uses
 the four backend values `pending`, `under_review`, `resolved` and `dismissed`.
-The read services use the established `apiClient` with bearer authentication:
+The report and user services use the established `apiClient` with bearer
+authentication:
 
 | Service | Backend endpoint |
 | --- | --- |
 | `reportsApi.listReports(status?)` | `GET /api/v1/reports` or `GET /api/v1/reports?status=<status>` |
 | `reportsApi.getReport(reportId)` | `GET /api/v1/reports/{report_id}` |
 | `usersApi.getUser(userId)` | `GET /api/v1/users/{user_id}` |
+| `reportsApi.moderateReport(reportId, request)` | `POST /api/v1/reports/{report_id}/moderation` |
 
 Entity IDs must be positive safe integers and are rejected before any request
 is sent. Invalid runtime status filters are rejected safely. Response bodies
 are shape-validated against the existing report and user contracts; malformed
 responses throw `ApiContractError` instead of rendering partial or untrusted
-data, and `ApiError`/`ApiNetworkError` propagate with safe messages. Only GET
-requests exist in these services; there are no report or user mutations.
+data, and `ApiError`/`ApiNetworkError` propagate with safe messages.
+
+`reportsApi.moderateReport(reportId, { decision, reason })` is the Sprint 8
+Part 1 moderation write service. It accepts only the four supported decisions
+(`warning`, `suspension`, `ban`, `dismissal`), rejects blank reasons before
+fetching, sends only `decision` and `reason`, and validates a complete
+`{ report, action }` response including the report ID and action fields.
+`usersApi` remains read-only. No UI component or mutation hook calls the write
+service yet.
 
 The query hooks `useReports(status?)`, `useReport(reportId)` and
 `useUser(userId)` wrap those services. Report and user detail hooks are
@@ -729,7 +740,7 @@ report, user, investigation and case entry through the same `queryClient.clear()
 path, while stale login attempts and stale unauthorized events cannot clear a
 newer session's cache.
 
-**Services and hooks.** Read-only services validate responses strictly before
+**Services and hooks.** Read services validate responses strictly before
 returning them:
 
 | Service | Backend endpoint |
@@ -739,6 +750,30 @@ returning them:
 | `casesApi.listCases()` | `GET /api/v1/cases` (newest first) |
 | `casesApi.getCase(caseId)` | `GET /api/v1/cases/{case_id}` |
 | `casesApi.getCaseEvents(caseId)` | `GET /api/v1/cases/{case_id}/events` (chronological) |
+
+Sprint 8 Part 1 adds the corresponding write services to the same feature
+modules, using the centralized `apiClient`:
+
+| Service | Backend endpoint |
+| --- | --- |
+| `investigationApi.createInvestigationNote(reportId, request)` | `POST /api/v1/reports/{report_id}/notes` |
+| `investigationApi.createReportEvidence(reportId, request)` | `POST /api/v1/reports/{report_id}/evidence` |
+| `casesApi.createCase(request)` | `POST /api/v1/cases` |
+| `casesApi.addReportToCase(caseId, request)` | `POST /api/v1/cases/{case_id}/reports` |
+| `casesApi.assignCase(caseId, request)` | `PATCH /api/v1/cases/{case_id}/assignment` |
+| `casesApi.unassignCase(caseId)` | `DELETE /api/v1/cases/{case_id}/assignment` (no body) |
+| `casesApi.updateCaseStatus(caseId, request)` | `PATCH /api/v1/cases/{case_id}/status` |
+| `casesApi.updateCasePriority(caseId, request)` | `PATCH /api/v1/cases/{case_id}/priority` |
+
+Write services validate identifiers and request values before fetching, send
+only the fields accepted by the backend (never an actor identity field), and
+validate returned notes, evidence, associations and cases, including that
+returned case and association IDs match the requested case and report. Empty
+case descriptions are omitted rather than sent as `""`, while `null` is
+accepted; `unassignCase` sends no request body. Backend authorization and
+state-transition rules remain authoritative. These services do not add React
+mutation hooks, query invalidation or UI controls; the current pages remain
+read-only until later Sprint 8 parts.
 
 Entity IDs must be positive safe integers and are rejected before any request
 is sent. Invalid or missing records, non-array list responses, invalid IDs,
@@ -1004,10 +1039,10 @@ Testing Library using mocked `fetch`, jsdom `sessionStorage` and
 not require the Python backend. Thirty-two test files cover environment
 configuration (3 tests), routing and shell behavior including Dashboard,
 report, moderation-history, investigation and case integration (23), the API
-client (16), token storage (6), the authentication provider (20),
-login/protected routing flows (36), the reports service (17), users service
+client (24), token storage (6), the authentication provider (20),
+login/protected routing flows (36), the reports service (59), users service
 (16), moderators service (9), moderation-history service (21), investigation
-service (15), cases service (17), query keys (7), report/user hooks (20),
+service (67), cases service (140), query keys (7), report/user hooks (20),
 moderation-history and shared user/moderator hooks (15), investigation hooks
 (20), case hooks (21), the Report Queue page (12), Report Details page and
 profile cards (16), Investigation Workspace page (22), Case Management page
@@ -1015,8 +1050,9 @@ profile cards (16), Investigation Workspace page (22), Case Management page
 Moderation History page (22), Dashboard page (5), case presentation utilities
 (10), moderation action presentation and sorting (9), Dashboard metrics and
 recent-record utilities (7), authentication cache isolation (11), QueryClient
-setup (2), and the three Part 6 integration suites below (26) for 459 tests
-total.
+setup (2), and the three Part 6 integration suites below (26) for 684 tests
+total. Sprint 8 Part 1 expands the API client, report, investigation and case
+service test files with the mutation transport and service coverage.
 
 Sprint 7 Part 6 adds three application integration suites that share
 `frontend/src/test/applicationHarness.tsx`: `applicationIntegration.test.tsx`
@@ -1880,6 +1916,23 @@ The screenshots show only the read-only frontend implemented through Sprint 7
 Part 6; no mutation controls are implied.
 
 ## Project Status
+
+Sprint 8, Part 1 (Mutation Infrastructure): added centralized `apiClient.patch`
+and `apiClient.del` helpers that delegate to the existing request pipeline
+without changing authentication, error normalization or 401/session-expiry
+behavior. Added typed write services for report moderation, investigation
+notes and evidence, case creation, report association, case assignment and
+unassignment, and case status and priority updates. Services validate
+identifiers and request values before fetching, send only backend-accepted
+fields, never submit actor identity, and validate response shapes and matching
+IDs; all failures propagate as the existing typed API errors. Added focused
+transport and service tests covering payloads, validation, contract failures,
+HTTP 403/404/409/422, network errors and authenticated 401 notifications. The
+frontend now has 684 Vitest tests across 32 files, with passing typecheck, lint
+and production build. No backend, query-key, QueryClient, authentication,
+React component, route, style, dependency or lockfile changes were made. No
+mutation hooks or UI write workflows were added; Part 1 awaits mentor review
+and no Part 2 work has begun.
 
 Sprint 7, Part 6 (Final Frontend Integration and Release Readiness): added
 three real-router integration suites sharing
