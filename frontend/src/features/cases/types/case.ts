@@ -17,6 +17,36 @@ export const CASE_PRIORITIES = [
 
 export type CasePriority = (typeof CASE_PRIORITIES)[number];
 
+export interface InvestigationCaseCreate {
+  title: string;
+  description?: string | null;
+  priority?: CasePriority;
+}
+
+export interface CaseReportCreate {
+  report_id: number;
+}
+
+export interface CaseReport {
+  id: number;
+  case_id: number;
+  report_id: number;
+  added_by_moderator_id: number;
+  added_at: string;
+}
+
+export interface CaseAssignmentUpdate {
+  target_moderator_id: number;
+}
+
+export interface CaseStatusUpdate {
+  status: CaseStatus;
+}
+
+export interface CasePriorityUpdate {
+  priority: CasePriority;
+}
+
 export interface InvestigationCase {
   id: number;
   title: string;
