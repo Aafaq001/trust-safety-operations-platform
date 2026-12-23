@@ -6,6 +6,16 @@ export const EVIDENCE_TYPES = [
 
 export type EvidenceType = (typeof EVIDENCE_TYPES)[number];
 
+export interface InvestigationNoteCreate {
+  content: string;
+}
+
+export interface ReportEvidenceCreate {
+  evidence_type: EvidenceType;
+  reference: string;
+  description: string;
+}
+
 export interface InvestigationNote {
   id: number;
   report_id: number;
