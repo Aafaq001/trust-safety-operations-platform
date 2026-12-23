@@ -259,8 +259,25 @@ export function post<T>(
   return request<T>(path, { ...options, method: "POST", body });
 }
 
+export function patch<T>(
+  path: string,
+  body: ApiBody,
+  options: Omit<ApiRequestOptions, "method" | "body"> = {},
+): Promise<T> {
+  return request<T>(path, { ...options, method: "PATCH", body });
+}
+
+export function del<T>(
+  path: string,
+  options: Omit<ApiRequestOptions, "method" | "body"> = {},
+): Promise<T> {
+  return request<T>(path, { ...options, method: "DELETE" });
+}
+
 export const apiClient = {
   request,
   get,
   post,
+  patch,
+  del,
 };
