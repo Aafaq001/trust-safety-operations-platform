@@ -628,10 +628,12 @@ exactly and recorded in `package.json` and `package-lock.json`. One singleton
 `frontend/src/lib/query/queryClient.ts`, with `retry: false`,
 `refetchOnWindowFocus: false`, `staleTime: 30_000` (30 seconds) and
 `gcTime: 5 * 60_000` (5 minutes). `AppProviders` nests
-`QueryClientProvider` around `AuthProvider` and the application. Tests create
-fresh clients through `createQueryClient()` so cached data never leaks between
-tests. No component calls `fetch` directly and no server data is copied into
-component state.
+`QueryClientProvider` around `AuthProvider` and the application. Feature-level
+tests create fresh clients through `createQueryClient()`. Application-level
+integration tests use the production `QueryClient` through `AppProviders` and
+clear its cache before and after each test, after unmounting the application,
+to prevent cached data from leaking between tests. No component calls `fetch`
+directly and no server data is copied into component state.
 
 **Query keys and services.** `frontend/src/lib/query/queryKeys.ts` centralizes
 deterministic, credential-free keys for all report lists, filtered status
