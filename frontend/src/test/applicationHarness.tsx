@@ -1,0 +1,444 @@
+import { render } from "@testing-library/react";
+import { createMemoryRouter } from "react-router-dom";
+import { vi } from "vitest";
+import { App } from "../app/App";
+import { appRoutes } from "../app/router";
+import type { Moderator } from "../features/auth/types/auth";
+import type {
+  CaseEvent,
+  InvestigationCase,
+} from "../features/cases/types/case";
+import type {
+  InvestigationNote,
+  ReportEvidence,
+} from "../features/investigation/types/investigation";
+import type { ModerationAction } from "../features/moderation-history/types/moderationAction";
+import type { Report } from "../features/reports/types/report";
+import type { User } from "../features/users/types/user";
+import { TEST_MODERATOR, jsonResponse } from "./testAuth";
+import {
+  makeCase,
+  makeCaseEvent,
+  makeInvestigationNote,
+  makeModerationAction,
+  makeReport,
+  makeReportEvidence,
+  makeUser,
+} from "./testFixtures";
+
+export interface SyntheticBackendData {
+  reports: Report[];
+  cases: InvestigationCase[];
+  users: User[];
+  moderators: Moderator[];
+  investigationNotes: Record<number, InvestigationNote[]>;
+  reportEvidence: Record<number, ReportEvidence[]>;
+  caseEvents: Record<number, CaseEvent[]>;
+  moderationActions: Record<number, ModerationAction[]>;
+}
+
+export interface SyntheticRequest {
+  method: string;
+  path: string;
+  search: string;
+  url: URL;
+  headers: Headers;
+  body: BodyInit | null | undefined;
+}
+
+export interface SyntheticFetchCall extends SyntheticRequest {
+  pathWithSearch: string;
+}
+
+type Interceptor = (
+  request: SyntheticRequest,
+) => Response | Promise<Response> | undefined;
+
+export function createSyntheticData(): SyntheticBackendData {
+  return {
+    reports: [
+      makeReport({
+        id: 101,
+        reporter_id: 11,
+        reported_user_id: 22,
+        category: "harassment",
+        description: "Synthetic report 101: repeated abusive messages.",
+        severity: "high",
+        status: "pending",
+        assigned_moderator_id: null,
+        created_at: "2026-08-10T09:30:00Z",
+      }),
+      makeReport({
+        id: 102,
+        reporter_id: 11,
+        reported_user_id: 22,
+        category: "spam",
+        description: "Synthetic report 102: repeated promotional posts.",
+        severity: "medium",
+        status: "pending",
+        assigned_moderator_id: 2001,
+        created_at: "2026-08-11T09:00:00Z",
+      }),
+      makeReport({
+        id: 103,
+        reporter_id: 11,
+        reported_user_id: 22,
+        category: "abuse",
+        description: "Synthetic report 103: resolved abuse report.",
+        severity: "low",
+        status: "resolved",
+        assigned_moderator_id: 2002,
+        created_at: "2026-08-14T09:00:00Z",
+      }),
+      makeReport({
+        id: 104,
+        reporter_id: 1001,
+        reported_user_id: 1002,
+        category: "fraud",
+        description: "Synthetic report 104: fraudulent account activity.",
+        severity: "critical",
+        status: "under_review",
+        assigned_moderator_id: 2001,
+        created_at: "2026-08-13T09:00:00Z",
+      }),
+    ],
+    cases: [
+      makeCase({
+        id: 456,
+        title: "Coordinated harassment review",
+        description: "Synthetic case 456 description.",
+        status: "investigating",
+        priority: "high",
+        created_at: "2026-08-12T09:00:00Z",
+        updated_at: "2026-08-12T09:20:00Z",
+      }),
+      makeCase({
+        id: 457,
+        title: "Synthetic critical fraud case",
+        description: "Synthetic case 457 description.",
+        status: "open",
+        priority: "critical",
+        created_at: "2026-08-13T09:00:00Z",
+        updated_at: "2026-08-13T09:00:00Z",
+      }),
+    ],
+    users: [
+      makeUser({
+        id: 11,
+        username: "reporter_eleven",
+        country: "United Kingdom",
+        account_status: "active",
+        warnings_count: 1,
+        bans_count: 0,
+        is_banned: false,
+      }),
+      makeUser({
+        id: 22,
+        username: "reported_twenty_two",
+        country: "Canada",
+        account_status: "restricted",
+        warnings_count: 2,
+        bans_count: 1,
+        is_banned: true,
+      }),
+      makeUser({
+        id: 1001,
+        username: "synthetic_kai",
+        country: "Germany",
+        account_status: "active",
+        warnings_count: 1,
+        bans_count: 0,
+        is_banned: false,
+      }),
+      makeUser({
+        id: 1002,
+        username: "synthetic_mira",
+        country: "Spain",
+        account_status: "suspended",
+        warnings_count: 3,
+        bans_count: 1,
+        is_banned: true,
+      }),
+      makeUser({
+        id: 1003,
+        username: "synthetic_noah",
+        country: "Japan",
+        account_status: "active",
+        warnings_count: 0,
+        bans_count: 0,
+        is_banned: false,
+      }),
+    ],
+    moderators: [
+      TEST_MODERATOR,
+      {
+        ...TEST_MODERATOR,
+        id: 2002,
+        username: "mod_daniel",
+        display_name: "Daniel Diaz",
+        email: "daniel.diaz@example.com",
+      },
+    ],
+    investigationNotes: {
+      101: [makeInvestigationNote()],
+      102: [
+        makeInvestigationNote({
+          id: 702,
+          report_id: 102,
+          content: "Synthetic note for report 102 only.",
+        }),
+      ],
+    },
+    reportEvidence: {
+      101: [makeReportEvidence()],
+      102: [
+        makeReportEvidence({
+          id: 802,
+          report_id: 102,
+          reference: "https://example.com/evidence/2",
+          description: "Synthetic evidence for report 102 only.",
+        }),
+      ],
+    },
+    caseEvents: {
+      456: [
+        makeCaseEvent(),
+        makeCaseEvent({
+          id: 902,
+          case_id: 456,
+          event_type: "report_added",
+          details: { report_id: 101 },
+          created_at: "2026-08-12T09:05:00Z",
+        }),
+        makeCaseEvent({
+          id: 903,
+          case_id: 456,
+          event_type: "status_changed",
+          details: { previous_status: "open", new_status: "investigating" },
+          created_at: "2026-08-12T09:10:00Z",
+        }),
+        makeCaseEvent({
+          id: 904,
+          case_id: 456,
+          event_type: "report_added",
+          details: { report_id: 102 },
+          created_at: "2026-08-12T09:15:00Z",
+        }),
+        makeCaseEvent({
+          id: 905,
+          case_id: 456,
+          event_type: "priority_changed",
+          details: { previous_priority: "normal", new_priority: "high" },
+          created_at: "2026-08-12T09:20:00Z",
+        }),
+      ],
+      457: [
+        makeCaseEvent({
+          id: 911,
+          case_id: 457,
+          details: { title: "Synthetic critical fraud case" },
+        }),
+      ],
+    },
+    moderationActions: {
+      1001: [
+        makeModerationAction({
+          id: 301,
+          user_id: 1001,
+          report_id: 101,
+          action: "warning",
+          reason: "Synthetic warning for user 1001.",
+          created_at: "2026-08-14T12:00:00Z",
+        }),
+        makeModerationAction({
+          id: 302,
+          user_id: 1001,
+          report_id: null,
+          action: "content_removed",
+          reason: "Synthetic content removal for user 1001.",
+          created_at: "2026-08-15T12:00:00Z",
+        }),
+      ],
+      1002: [
+        makeModerationAction({
+          id: 303,
+          user_id: 1002,
+          report_id: 104,
+          action: "ban",
+          reason: "Synthetic ban for user 1002.",
+          created_at: "2026-08-16T12:00:00Z",
+        }),
+      ],
+      1003: [],
+    },
+  };
+}
+
+function findById<T extends { id: number }>(items: T[], id: number) {
+  return items.find((item) => item.id === id);
+}
+
+export function createSyntheticApi(options: {
+  data?: SyntheticBackendData;
+  intercept?: Interceptor;
+} = {}) {
+  const data = options.data ?? createSyntheticData();
+  const calls: SyntheticFetchCall[] = [];
+  const unexpectedRequests: string[] = [];
+
+  const fetchMock = vi.fn(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const rawUrl =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      const url = new URL(rawUrl, "http://localhost");
+      const method = (init?.method ?? "GET").toUpperCase();
+      const headers = new Headers(init?.headers);
+      const request: SyntheticRequest = {
+        method,
+        path: url.pathname,
+        search: url.search,
+        url,
+        headers,
+        body: init?.body,
+      };
+      calls.push({
+        ...request,
+        pathWithSearch: `${url.pathname}${url.search}`,
+      });
+
+      const intercepted = await options.intercept?.(request);
+      if (intercepted) {
+        return intercepted;
+      }
+
+      if (method === "GET" && request.path === "/api/v1/moderators") {
+        return jsonResponse(data.moderators);
+      }
+
+      if (method === "GET" && request.path === "/api/v1/reports") {
+        const status = url.searchParams.get("status");
+        if (status !== null) {
+          return jsonResponse(
+            data.reports.filter((report) => report.status === status),
+          );
+        }
+        return jsonResponse(data.reports);
+      }
+
+      const notesMatch = /^\/api\/v1\/reports\/([1-9]\d*)\/notes$/.exec(
+        request.path,
+      );
+      if (method === "GET" && notesMatch) {
+        const reportId = Number(notesMatch[1]);
+        if (!findById(data.reports, reportId)) {
+          return jsonResponse({ detail: "Report not found." }, 404);
+        }
+        return jsonResponse(data.investigationNotes[reportId] ?? []);
+      }
+
+      const evidenceMatch = /^\/api\/v1\/reports\/([1-9]\d*)\/evidence$/.exec(
+        request.path,
+      );
+      if (method === "GET" && evidenceMatch) {
+        const reportId = Number(evidenceMatch[1]);
+        if (!findById(data.reports, reportId)) {
+          return jsonResponse({ detail: "Report not found." }, 404);
+        }
+        return jsonResponse(data.reportEvidence[reportId] ?? []);
+      }
+
+      const reportMatch = /^\/api\/v1\/reports\/([1-9]\d*)$/.exec(request.path);
+      if (method === "GET" && reportMatch) {
+        const report = findById(data.reports, Number(reportMatch[1]));
+        return report
+          ? jsonResponse(report)
+          : jsonResponse({ detail: "Report not found." }, 404);
+      }
+
+      if (method === "GET" && request.path === "/api/v1/cases") {
+        return jsonResponse(data.cases);
+      }
+
+      const caseEventsMatch = /^\/api\/v1\/cases\/([1-9]\d*)\/events$/.exec(
+        request.path,
+      );
+      if (method === "GET" && caseEventsMatch) {
+        const caseId = Number(caseEventsMatch[1]);
+        if (!findById(data.cases, caseId)) {
+          return jsonResponse({ detail: "Case not found." }, 404);
+        }
+        return jsonResponse(data.caseEvents[caseId] ?? []);
+      }
+
+      const caseMatch = /^\/api\/v1\/cases\/([1-9]\d*)$/.exec(request.path);
+      if (method === "GET" && caseMatch) {
+        const caseItem = findById(data.cases, Number(caseMatch[1]));
+        return caseItem
+          ? jsonResponse(caseItem)
+          : jsonResponse({ detail: "Case not found." }, 404);
+      }
+
+      if (method === "GET" && request.path === "/api/v1/users") {
+        return jsonResponse(data.users);
+      }
+
+      const moderationMatch =
+        /^\/api\/v1\/users\/([1-9]\d*)\/moderation-actions$/.exec(
+          request.path,
+        );
+      if (method === "GET" && moderationMatch) {
+        const userId = Number(moderationMatch[1]);
+        if (!findById(data.users, userId)) {
+          return jsonResponse({ detail: "User not found." }, 404);
+        }
+        return jsonResponse(data.moderationActions[userId] ?? []);
+      }
+
+      const userMatch = /^\/api\/v1\/users\/([1-9]\d*)$/.exec(request.path);
+      if (method === "GET" && userMatch) {
+        const user = findById(data.users, Number(userMatch[1]));
+        return user
+          ? jsonResponse(user)
+          : jsonResponse({ detail: "User not found." }, 404);
+      }
+
+      const requestLabel = `${method} ${request.path}${request.search}`;
+      unexpectedRequests.push(requestLabel);
+      return jsonResponse({ detail: "Unexpected request" }, 500);
+    },
+  );
+
+  vi.stubGlobal("fetch", fetchMock);
+
+  return {
+    data,
+    fetchMock,
+    calls,
+    unexpectedRequests,
+    countCalls(
+      method: string,
+      path: string,
+      search = "",
+    ): number {
+      return calls.filter(
+        (call) =>
+          call.method === method &&
+          call.path === path &&
+          call.search === search,
+      ).length;
+    },
+    callsFor(path: string): SyntheticFetchCall[] {
+      return calls.filter((call) => call.path === path);
+    },
+  };
+}
+
+export function renderApplication(initialEntries: string[] = ["/"]) {
+  const router = createMemoryRouter(appRoutes, { initialEntries });
+  const renderResult = render(<App router={router} />);
+  return { router, ...renderResult };
+}
