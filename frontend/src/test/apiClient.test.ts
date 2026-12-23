@@ -363,3 +363,207 @@ describe("API client error handling", () => {
     expect(error.path).toBe("/api/v1/test");
   });
 });
+
+describe("API client PATCH and DELETE helpers", () => {
+  it("sends a PATCH request with the correct method, JSON body, and content type", async () => {
+    const fetchMock = installFetchMock();
+    fetchMock.mockResolvedValueOnce(jsonResponse({ status: "investigating" }));
+
+    await expect(
+      apiClient.patch<{ status: string }>("/api/v1/cases/456/status", {
+        kind: "json",
+        value: { status: "investigating" },
+      }, { auth: false }),
+    ).resolves.toEqual({ status: "investigating" });
+
+    const { url, init, headers } = calledRequest(fetchMock);
+    expect(url.toString()).toBe(
+      "http://127.0.0.1:8000/api/v1/cases/456/status",
+    );
+    expect(init.method).toBe("PATCH");
+    expect(headers.get("Content-Type")).toBe("application/json");
+    expect(JSON.parse(String(init.body))).toEqual({
+      status: "investigating",
+    });
+    expect(headers.get("Authorization")).toBeNull();
+  });
+
+  it("includes the bearer token on PATCH requests", async () => {
+    setToken("stored-token");
+    const fetchMock = installFetchMock();
+    fetchMock.mockResolvedValueOnce(jsonResponse({ id: 456 }));
+
+    await apiClient.patch("/api/v1/cases/456/priority", {
+      kind: "json",
+      value: { priority: "high" },
+    });
+
+    const { headers } = calledRequest(fetchMock);
+    expect(headers.get("Authorization")).toBe("Bearer stored-token");
+    expect(getToken()).toBe("stored-token");
+  });
+
+  it("sends a DELETE request with no body or content type", async () => {
+    const fetchMock = installFetchMock();
+    fetchMock.mockResolvedValueOnce(jsonResponse({ id: 456 }));
+
+    await expect(
+      apiClient.del<{ id: number }>("/api/v1/cases/456/assignment", {
+        auth: false,
+      }),
+    ).resolves.toEqual({ id: 456 });
+
+    const { url, init, headers } = calledRequest(fetchMock);
+    expect(url.toString()).toBe(
+      "http://127.0.0.1:8000/api/v1/cases/456/assignment",
+    );
+    expect(init.method).toBe("DELETE");
+    expect(init.body).toBeUndefined();
+    expect(headers.get("Content-Type")).toBeNull();
+  });
+
+  it("includes the bearer token on DELETE requests", async () => {
+    setToken("stored-token");
+    const fetchMock = installFetchMock();
+    fetchMock.mockResolvedValueOnce(jsonResponse({ id: 456 }));
+
+    await apiClient.del("/api/v1/cases/456/assignment");
+
+    const { headers } = calledRequest(fetchMock);
+    expect(headers.get("Authorization")).toBe("Bearer stored-token");
+    expect(getToken()).toBe("stored-token");
+  });
+
+  it("propagates typed HTTP errors from PATCH and DELETE", async () => {
+    setToken("stored-token");
+    const fetchMock = installFetchMock();
+
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ detail: "Case transition is not allowed." }, 409),
+    );
+    await expect(
+      apiClient.patch("/api/v1/cases/456/status", {
+        kind: "json",
+        value: { status: "closed" },
+      }),
+    ).rejects.toMatchObject({
+      name: "ApiError",
+      status: 409,
+      detail: "Case transition is not allowed.",
+      message: "Case transition is not allowed.",
+      path: "/api/v1/cases/456/status",
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ detail: "Not permitted to unassign this case." }, 403),
+    );
+    await expect(
+      apiClient.del("/api/v1/cases/456/assignment"),
+    ).rejects.toMatchObject({
+      name: "ApiError",
+      status: 403,
+      detail: "Not permitted to unassign this case.",
+      path: "/api/v1/cases/456/assignment",
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(
+        { detail: [{ loc: ["body", "status"], msg: "Invalid status" }] },
+        422,
+      ),
+    );
+    const validationError = await apiClient
+      .patch("/api/v1/cases/456/status", {
+        kind: "json",
+        value: { status: "invalid" },
+      })
+      .catch((caught: unknown) => caught);
+    expect(validationError).toBeInstanceOf(ApiError);
+    expect(validationError).toMatchObject({
+      status: 422,
+      detail: undefined,
+      message: "The request could not be processed.",
+      path: "/api/v1/cases/456/status",
+    });
+    expect(String(validationError)).not.toContain("loc");
+  });
+
+  it("triggers the existing unauthorized event for authenticated PATCH and DELETE 401 responses", async () => {
+    setToken("expired-token");
+    const generation = getAuthGeneration();
+    const listener = vi.fn();
+    const unsubscribe = subscribeToUnauthorized(listener);
+    const fetchMock = installFetchMock();
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({ detail: "Invalid or expired access token." }, 401),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ detail: "Invalid or expired access token." }, 401),
+      );
+
+    try {
+      await expect(
+        apiClient.patch("/api/v1/cases/456/status", {
+          kind: "json",
+          value: { status: "investigating" },
+        }),
+      ).rejects.toMatchObject({ name: "ApiError", status: 401 });
+      await expect(
+        apiClient.del("/api/v1/cases/456/assignment"),
+      ).rejects.toMatchObject({ name: "ApiError", status: 401 });
+
+      expect(listener).toHaveBeenCalledTimes(2);
+      expect(listener).toHaveBeenNthCalledWith(1, generation);
+      expect(listener).toHaveBeenNthCalledWith(2, generation);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("rejects invalid paths for PATCH and DELETE before fetching", async () => {
+    setToken("stored-token");
+    const fetchMock = installFetchMock();
+
+    for (const path of [
+      "https://example.com/steal",
+      "//example.com/steal",
+      "/api/\\example.com",
+      "/api/v1/cases?manual=query",
+    ]) {
+      await expect(
+        apiClient.patch(path, { kind: "json", value: {} }),
+      ).rejects.toBeInstanceOf(ApiError);
+      await expect(apiClient.del(path)).rejects.toBeInstanceOf(ApiError);
+    }
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("uses centralized response and network error handling for PATCH and DELETE", async () => {
+    const fetchMock = installFetchMock();
+    fetchMock.mockResolvedValueOnce(
+      new Response("{not-json", {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+
+    await expect(
+      apiClient.patch(
+        "/api/v1/cases/456/status",
+        { kind: "json", value: { status: "investigating" } },
+        { auth: false },
+      ),
+    ).rejects.toMatchObject({
+      name: "ApiError",
+      status: 200,
+      message: "The server returned an invalid response.",
+      path: "/api/v1/cases/456/status",
+    });
+    await expect(
+      apiClient.del("/api/v1/cases/456/assignment", { auth: false }),
+    ).rejects.toBeInstanceOf(ApiNetworkError);
+  });
+});

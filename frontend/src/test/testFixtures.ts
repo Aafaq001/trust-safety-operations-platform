@@ -1,5 +1,6 @@
 import type {
   CaseEvent,
+  CaseReport,
   InvestigationCase,
 } from "../features/cases/types/case";
 import type {
@@ -76,6 +77,14 @@ export const TEST_CASE_EVENT: CaseEvent = {
   created_at: "2026-08-12T09:00:00Z",
 };
 
+export const TEST_CASE_REPORT: CaseReport = {
+  id: 951,
+  case_id: 456,
+  report_id: 101,
+  added_by_moderator_id: 2001,
+  added_at: "2026-08-12T09:10:00Z",
+};
+
 export function makeReport(overrides: Partial<Report> = {}): Report {
   return { ...TEST_REPORT, ...overrides };
 }
@@ -106,6 +115,12 @@ export function makeCaseEvent(
   overrides: Partial<CaseEvent> = {},
 ): CaseEvent {
   return { ...TEST_CASE_EVENT, ...overrides };
+}
+
+export function makeCaseReport(
+  overrides: Partial<CaseReport> = {},
+): CaseReport {
+  return { ...TEST_CASE_REPORT, ...overrides };
 }
 
 export const TEST_MODERATION_ACTION: ModerationAction = {
