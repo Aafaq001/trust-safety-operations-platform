@@ -429,7 +429,11 @@ Operations Dashboard and Moderation History integration through TanStack
 Query, with independent Dashboard sections, status/priority breakdowns, recent
 reports and cases, Dashboard shortcuts, URL-driven moderation user selection,
 newest-first moderation action tables and safe handling of failures and
-unknown action values. No backend code or dependency changed.
+unknown action values. Part 6 adds application-wide integration, authentication
+and error-recovery suites; accessibility, responsive-layout and real-browser
+verification; release screenshots captured from the running application with
+synthetic data; and this release-readiness documentation. No backend code or
+dependency changed.
 
 ### Frontend stack
 
@@ -514,7 +518,8 @@ Every protected page renders inside `AppShell`, with a persistent sidebar
 (`Trust & Safety Operations`), a skip link to the main content, a semantic
 `<main>` landmark, keyboard-accessible `NavLink` navigation that exposes
 `aria-current="page"` on the active section, a **Sign out** button in the
-sidebar footer, and a responsive layout for desktop and tablet widths. Detail
+sidebar footer, and a responsive layout for desktop, tablet and narrow mobile
+widths (verified down to 390x844). Detail
 routes keep their parent navigation link active. Unknown routes stay inside the
 protected shell and render Not Found for authenticated moderators.
 
@@ -992,8 +997,9 @@ wildcard origin and no allow-credentials header.
   JavaScript (see the token storage limitation above).
 
 Frontend tests live in `frontend/src/test/` and run with Vitest, jsdom and
-Testing Library using mocked `fetch` and jsdom `sessionStorage`; they do not
-require the Python backend. Twenty-nine test files cover environment
+Testing Library using mocked `fetch`, jsdom `sessionStorage` and
+`createMemoryRouter` with the real application routes and providers; they do
+not require the Python backend. Thirty-two test files cover environment
 configuration (3 tests), routing and shell behavior including Dashboard,
 report, moderation-history, investigation and case integration (23), the API
 client (16), token storage (6), the authentication provider (20),
@@ -1003,10 +1009,149 @@ service (15), cases service (17), query keys (7), report/user hooks (20),
 moderation-history and shared user/moderator hooks (15), investigation hooks
 (20), case hooks (21), the Report Queue page (12), Report Details page and
 profile cards (16), Investigation Workspace page (22), Case Management page
-(16), Case Details page (18), Moderation History page (22), Dashboard page
-(5), case presentation utilities (10), moderation action presentation and
-sorting (9), Dashboard metrics and recent-record utilities (7), authentication
-cache isolation (11) and QueryClient setup (2) for 432 tests total.
+(17, including the long-token wrapping regression), Case Details page (18),
+Moderation History page (22), Dashboard page (5), case presentation utilities
+(10), moderation action presentation and sorting (9), Dashboard metrics and
+recent-record utilities (7), authentication cache isolation (11), QueryClient
+setup (2), and the three Part 6 integration suites below (26) for 459 tests
+total.
+
+Sprint 7 Part 6 adds three application integration suites that share
+`frontend/src/test/applicationHarness.tsx`: `applicationIntegration.test.tsx`
+(4 cross-feature navigation and data-association workflows),
+`applicationAuthIntegration.test.tsx` (9 authentication, session and
+cache-isolation regressions, including stale unauthorized events and stale
+login attempts against a newer authenticated session) and
+`applicationErrorRecovery.test.tsx` (13 independent failure/retry checks plus
+separate 401 lifecycle coverage). Each suite renders the real `appRoutes` in a
+memory router with the production providers and singleton `QueryClient`,
+unmounts the application and clears the query cache before and after every
+test, and never runs tests concurrently against the shared client.
+
+### Release readiness (Sprint 7 Part 6)
+
+Sprint 7 Part 6 completes final frontend integration and release-readiness
+verification. It changes no backend source, API contract, database schema,
+migration, dependency, authentication behavior or approved feature scope. One
+responsive defect found during the audit was fixed in a separate commit: long
+unbroken Case Management tokens now wrap inside their cells while the Title
+column keeps a readable minimum width, covered by the long-token regression
+test in `caseManagement.test.tsx`.
+
+**Frontend architecture.** The frontend is a React 19 and strict TypeScript
+single-page application built with Vite 8. `frontend/src/app/router.tsx`
+exports the real `appRoutes` table; production uses `createBrowserRouter`,
+while integration tests use `createMemoryRouter` with the same routes,
+providers and production `QueryClient`. `/login` renders outside the shell,
+and protected routes render inside `AppShell` with the sidebar navigation,
+skip link and main landmark. Feature code lives under
+`frontend/src/features/`, with shared API, query and presentation utilities
+under `frontend/src/lib/`. Server state is fetched only through the centralized
+native-`fetch` API client, cached through one TanStack Query `QueryClient`
+(`retry: false`, `refetchOnWindowFocus: false`, `staleTime: 30_000`,
+`gcTime: 5 * 60_000`) with deterministic query keys and independent
+loading/error/retry states; server data is not copied into component state.
+`AuthProvider` keeps the token out of React state and context, stores it only
+in tab-scoped `sessionStorage`, verifies sessions with the backend, and clears
+the query cache through the guarded authentication lifecycle described above.
+
+**Setup and environment.** Backend setup and environment variables are
+documented in [Authentication (development setup)](#authentication-development-setup);
+use a disposable SQLite database for local walkthroughs. From the repository
+root, install and start the frontend:
+
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+
+Open `http://127.0.0.1:5173` and sign in with a locally provisioned moderator.
+The only frontend environment variable is optional `VITE_API_BASE_URL` in
+`frontend/.env`, which defaults to `http://127.0.0.1:8000`; copy
+`frontend/.env.example` only when overriding it. Every `VITE_` variable is
+exposed to browser code, so never put secrets, JWT signing keys, passwords,
+database URLs or private credentials in frontend environment files. Run
+`npm test`, `npm run typecheck`, `npm run lint` and `npm run build` from
+`frontend/`; the command table is above.
+
+**Completed pages and read-only scope.** All implemented pages load real
+backend data without mocking or fabricating it, and the frontend intentionally
+calls read endpoints only. Earlier backend write capabilities remain
+backend-only.
+
+| Route | Page | Read-only behavior |
+| --- | --- | --- |
+| `/login` | Sign in | Public login outside the shell; validates session and returns to a safe internal destination |
+| `/` | Operations Dashboard | Independent reports, cases, users and moderators reads; client-derived summary counts, breakdowns, recent records and shortcuts |
+| `/reports` | Report Queue | URL-driven `status` filtering over `GET /api/v1/reports` with Refresh and detail links |
+| `/reports/:reportId` | Report Details | Report summary plus independently loaded reporter and reported-user profiles |
+| `/investigations` | Investigation Workspace | URL-driven report selection with report-gated notes and evidence in API order |
+| `/cases` | Case Management | Newest-first case table with status/priority badges and detail links |
+| `/cases/:caseId` | Case Details | Case summary, chronological activity timeline and event-derived associated report links |
+| `/moderation` | Moderation History | URL-driven user selection over the per-user moderation-actions endpoint with newest-first action table and report links |
+
+**Final verification results (2026-12-23).**
+
+- Frontend: `npm test` passed all **459 tests in 32 files**.
+  `npm run typecheck`, `npm run lint` and `npm run build` all passed.
+- Backend regression: `python -m unittest discover -s tests` passed **807
+  tests** with **8 skipped**; the same command with
+  `-W error::DeprecationWarning` also passed 807 tests with 8 skipped. The 8
+  skipped tests are the opt-in live PostgreSQL classes because
+  `TRUST_SAFETY_TEST_POSTGRESQL_URL` was unset; live PostgreSQL is not claimed
+  as verified here. No backend files changed.
+- Real-browser functional walkthrough: **49/49 checks passed** in Chrome
+  against the actual running FastAPI backend and Vite frontend using a
+  disposable SQLite database seeded with synthetic walkthrough data. It
+  verified protected-route redirect and return, token only in
+  `sessionStorage` with `localStorage` empty, Dashboard derived values, report
+  filtering and details, investigation notes/evidence, case table/details/
+  events/associated report links, moderation user switching and linked report
+  navigation, invalid/unknown ID handling, and sign-out clearing protected UI
+  and storage without reloading the document.
+- Session-expiration walkthrough: with a valid token retained in the browser,
+  the backend was restarted with a temporary different JWT signing secret. The
+  next request returned `401`; the existing authentication lifecycle cleared
+  the token and cached/protected data, redirected to `/login`, and showed
+  "Your session has expired. Sign in again." Re-login under the rotated secret
+  succeeded (9/9 checks), and after restoring the original backend
+  configuration a fresh login and Dashboard load succeeded (2/2 checks).
+- Accessibility and responsive audit: **142/142 keyboard checks passed** in
+  the running application, and **52/52 viewport/route measurements** (13
+  routes at 1440x900, 1024x768, 768x1024 and 390x844) showed no page-level
+  horizontal overflow, no main scroll overflow and no overflowing table cells.
+  Table wrappers intentionally scroll horizontally, are keyboard focusable
+  (`tabIndex=0`) and scrolled with `ArrowRight`. Keyboard checks covered the
+  skip link, visible focus outlines, tab order, Enter/Space activation, native
+  select arrow-key changes, table-region scrolling, navigation without reload
+  and sign-out focus/storage behavior. No keyboard traps were found.
+- Recorded keyboard observations: the skip link moves focus to `<main>` (whose
+  own focus outline is intentionally removed) and the next Tab reaches the
+  first main action; after SPA sidebar navigation focus remains on the
+  activated navigation link; after sign-out focus is on the document body and
+  the next Tab enters the sign-in form.
+- Verification limits: manual browser and responsive checks used Chrome; no
+  screen-reader pass, automated axe-style audit or non-Chromium browser run
+  was performed. The final Case Management wrapping fix was visually inspected
+  at 1440x900; other viewport combinations were verified with DOM/layout
+  measurements rather than full visual review.
+
+**Known release limitations.** The UI is read-only: there are no controls for
+moderation decisions, report assignment, note or evidence creation, case
+creation, report association, case assignment or status/priority changes.
+There are no file uploads or evidence hosting (evidence references are escaped
+plain text), no pagination or infinite scroll, no real-time/WebSocket updates
+(refreshes are manual or query retries), and no AI moderation features.
+Dashboard metrics are derived client-side from existing list endpoints rather
+than an aggregation endpoint; Moderation History uses the existing per-user
+endpoint with a native select and has no global view, search or pagination.
+Authentication remains tab-scoped and `sessionStorage`-based without token
+refresh, persistent login, password reset, registration or role-based UI
+permissions; CORS is configured only for the exact local Vite origin, and
+HttpOnly cookies, CSP and production deployment hardening are out of scope.
+Live PostgreSQL integration tests remain opt-in and were not run in this
+environment.
 
 ## Running the data layer
 
@@ -1711,9 +1856,49 @@ and [docs/postgresql_setup.md](docs/postgresql_setup.md).
 
 ## Screenshots
 
-Screenshots will be added once the frontend workflows are implemented.
+The `docs/screenshots/` directory contains screenshots captured from the
+actual running frontend (`http://127.0.0.1:5173`) against the running local
+FastAPI backend, using a disposable SQLite database populated with synthetic
+walkthrough data. No production data, real credentials, tokens or secrets are
+shown. Captures used a 1440x900 desktop viewport; full-page images vary in
+height.
+
+| File | Screen |
+| --- | --- |
+| [00-login.png](docs/screenshots/00-login.png) | Sign in page (`/login`) |
+| [01-dashboard.png](docs/screenshots/01-dashboard.png) | Operations Dashboard (`/`) with synthetic summary metrics, breakdowns and recent records |
+| [02-report-queue.png](docs/screenshots/02-report-queue.png) | Report Queue (`/reports`) with filter controls and report table |
+| [03-report-details.png](docs/screenshots/03-report-details.png) | Report Details with reporter and reported-user profiles |
+| [04-investigation-workspace.png](docs/screenshots/04-investigation-workspace.png) | Investigation Workspace with selected report, notes and evidence states |
+| [05-case-management.png](docs/screenshots/05-case-management.png) | Case Management table at 1440x900, showing long-token wrapping inside cells and the horizontally scrollable table |
+| [06-case-details.png](docs/screenshots/06-case-details.png) | Case Details with chronological activity timeline and associated report links |
+| [07-moderation-history.png](docs/screenshots/07-moderation-history.png) | Moderation History with selected user and newest-first action table |
+
+The screenshots show only the read-only frontend implemented through Sprint 7
+Part 6; no mutation controls are implied.
 
 ## Project Status
+
+Sprint 7, Part 6 (Final Frontend Integration and Release Readiness): added
+three real-router integration suites sharing
+`frontend/src/test/applicationHarness.tsx`: cross-feature application
+workflows (4 tests), authentication and session regressions including stale
+events/login attempts (9 tests), and independent error recovery plus separate
+401 lifecycle coverage (13 tests). Fixed a responsive Case Management defect
+in a separate commit so long unbroken case tokens wrap inside cells with a
+readable Title minimum width, backed by a regression test. Completed
+accessibility, responsive and real-browser verification: 142/142 keyboard
+checks, 52/52 viewport/route measurements across 13 routes and four viewports,
+49/49 functional browser checks, and a signing-secret rotation session-expiry
+walkthrough followed by restoration and re-verification. Added eight actual
+application screenshots with synthetic data and updated release-readiness,
+setup, architecture, limitation and screenshot documentation. The frontend now
+has 459 Vitest tests across 32 files, with passing typecheck, lint and
+production build. The full backend regression suite passes with 807 tests and
+8 opt-in PostgreSQL skips both normally and with DeprecationWarning treated as
+an error; no backend, schema, migration, dependency or security changes were
+made. Part 6 awaits mentor review and final Sprint 7 sign-off; no next sprint
+has begun.
 
 Sprint 7, Part 5 (Dashboard and Moderation History Read Integration): added
 shared user and moderator list services and hooks plus centralized
@@ -1734,8 +1919,8 @@ tests across 29 files, with passing typecheck, lint and production build. The
 full backend regression suite passes with 807 tests and 8 opt-in PostgreSQL
 skips; no backend files changed and no new dependencies were added. No
 mutation controls, pagination, WebSockets, AI features, chart libraries or
-Dashboard/moderation-history aggregation endpoints were added. Part 5 awaits
-mentor review and formal sign-off before Sprint 7 Part 6 begins.
+Dashboard/moderation-history aggregation endpoints were added. Part 5 was
+reviewed and formally approved before Sprint 7 Part 6 began.
 
 Sprint 7, Part 4 (Investigation Workspace and Case Management Read
 Integration): added strict read-only investigation and case services, hooks and
