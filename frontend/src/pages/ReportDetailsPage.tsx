@@ -1,5 +1,6 @@
 import { Link, useParams } from "react-router-dom";
 import { PageHeader } from "../components/layout/PageHeader";
+import { ModerationDecisionForm } from "../features/reports/components/ModerationDecisionForm";
 import { ReportSummary } from "../features/reports/components/ReportSummary";
 import { useReport } from "../features/reports/hooks/useReport";
 import { UserProfileCard } from "../features/users/components/UserProfileCard";
@@ -71,6 +72,10 @@ function ReportDetailsContent({ reportId }: { reportId: number }) {
   return (
     <div className="report-details">
       <ReportSummary report={report} />
+      <ModerationDecisionForm
+        key={`moderation-${report.id}`}
+        reportId={report.id}
+      />
       <div className="report-profiles">
         <UserProfileCard userId={report.reporter_id} role="reporter" />
         <UserProfileCard userId={report.reported_user_id} role="reported" />
