@@ -772,9 +772,10 @@ returned case and association IDs match the requested case and report. A blank
 or whitespace-only case description is rejected before fetching, while an
 omitted description is excluded from the request payload and explicit `null`
 is accepted; `unassignCase` sends no request body. Backend authorization and
-state-transition rules remain authoritative. These services do not add React
-mutation hooks, query invalidation or UI controls; the current pages remain
-read-only until later Sprint 8 parts.
+state-transition rules remain authoritative. Part 1 intentionally added no
+React mutation hooks, query invalidation or UI controls. Sprint 8 Part 2 builds
+investigation note and evidence creation on the two investigation write
+services; the moderation and case write services still have no UI controls.
 
 Entity IDs must be positive safe integers and are rejected before any request
 is sent. Invalid or missing records, non-array list responses, invalid IDs,
@@ -815,6 +816,49 @@ in API order. Evidence references are rendered as escaped plain text only:
 there are no automatic links, iframes, previews, fetches or execution, so
 untrusted references cannot become active content.
 
+**Investigation write workflows (Sprint 8 Part 2).** A signed-in moderator can
+now add investigation notes and evidence references for the selected report.
+Two clearly separated forms render inside the existing Investigation Workspace
+panels: `InvestigationNoteForm` in the notes section and `ReportEvidenceForm`
+in the evidence section. Both forms identify the selected report in visible
+text and in their accessible form names, are keyed by report ID so drafts and
+pending submissions cannot leak into a newly selected report, and only mount
+after a valid selected report has loaded. The note form has a multiline "Note
+content" field and an "Add note" button. The evidence form has an "Evidence
+type" select limited to the exact supported values `url`, `text_reference` and
+`external_reference` (displayed as URL, Text reference and External reference),
+plus "Reference" and "Description" fields and an "Add evidence" button. Client
+validation rejects blank or whitespace-only required fields before invoking a
+mutation, without inventing character limits. Evidence references remain plain
+text: there are no uploads, URL fetching, previews, edit or delete controls.
+
+The focused hooks `useCreateInvestigationNote` and
+`useCreateReportEvidence` use the existing TanStack Query setup and call the
+Part 1 `investigationApi.createInvestigationNote` and
+`investigationApi.createReportEvidence` services. Each mutation takes the
+target `reportId` in its variables, exposes pending/success/error state through
+`useMutation`, and performs no optimistic update or manual cache insertion. On
+success, the note hook invalidates only
+`queryKeys.investigation.notes(reportId)` with `exact: true`; the evidence hook
+invalidates only `queryKeys.investigation.evidence(reportId)` with
+`exact: true`. Unrelated reports, cases, dashboard data and moderation history
+are not invalidated, and a failed mutation invalidates nothing. The original
+submitted report ID stays bound to an in-flight mutation even if the workspace
+selection changes before it resolves.
+
+Both forms disable duplicate submission while pending, expose an `aria-busy`
+pending state and show a success confirmation in an accessible `role="status"`
+live region before clearing only that form's fields; the existing notes or
+evidence list refreshes through the invalidation above. On failure, all entered
+values remain in the form and an accessible `role="alert"` message uses only
+safe fixed text: the existing global 401 session-expiry lifecycle is preserved,
+403 explains that the operation is not permitted, 404 explains that the report
+was not found, 409 explains a conflict with the current report state, 422 uses
+a safe validation message, network failures explain that the server is
+unreachable, and unexpected failures use a generic message. Raw response bodies
+or structured FastAPI 422 details are never displayed, and success is never
+claimed before the mutation resolves.
+
 **Case Management (`/cases`).** The page uses `useCases()` and renders a
 semantic, keyboard-scrollable table preserving the backend's newest-first
 order. Columns show Case ID (linked to `/cases/{id}`), title, description (or a
@@ -849,15 +893,19 @@ preserving chronological order. Each associated report links to
 `/reports/{id}`. Events and associations are rendered only after the case
 succeeds and the activity query succeeds.
 
-**Known Part 4 limitations.** Investigation and case integration is read-only:
-there is no UI for creating or editing notes, creating or uploading evidence,
-creating cases, associating reports, assigning or unassigning cases, changing
-status or priority, or viewing moderation history. Evidence references are
-plain text only. Investigation report selection uses the existing reports list
-and is not paginated or searchable; case lists and timelines are not paginated.
-Unknown event types use a generic fallback without detailed fields. Dashboard
-and Moderation History remain placeholders, and there are no WebSockets, AI
-features or persisted/offline query cache.
+**Known Part 4 limitations.** At the close of Sprint 7 Part 4, investigation
+and case integration was read-only: there was no UI for creating or editing
+notes, creating or uploading evidence, creating cases, associating reports,
+assigning or unassigning cases, changing status or priority, or viewing
+moderation history. Sprint 8 Part 2 later added note and evidence reference
+creation for the selected report. Editing or deleting notes or evidence,
+uploads, URL fetching or previews, case writes, assignments and moderation
+decisions remain unavailable. Evidence references are plain text only.
+Investigation report selection uses the existing reports list and is not
+paginated or searchable; case lists and timelines are not paginated. Unknown
+event types use a generic fallback without detailed fields. Dashboard and
+Moderation History remained placeholders at that point; there are no
+WebSockets, AI features or persisted/offline query cache.
 
 ### Dashboard and Moderation History read integration
 
@@ -1013,14 +1061,16 @@ wildcard origin and no allow-credentials header.
 
 ### Current frontend limitations
 
-- Dashboard, Report Queue, Report Details, Investigation Workspace, Case
-  Management, Case Details and Moderation History load backend data read-only;
-  they do not fabricate data, and there are no mutation controls.
-- Investigation and case integration is read-only: there are no UI controls for
-  creating or editing notes, uploading evidence, creating or associating cases,
-  assignment, status/priority changes or other mutations. Evidence references
-  are plain text only, and timestamps that cannot be formatted show a safe
-  fallback.
+- Dashboard, Report Queue, Report Details, Case Management, Case Details and
+  Moderation History remain read-only; they do not fabricate data, and there
+  are no mutation controls. The Investigation Workspace supports adding
+  investigation notes and evidence references for the selected report, but not
+  editing or deleting them.
+- Case integration is still read-only: there are no UI controls for creating or
+  associating cases, assignment, status/priority changes, case writes or other
+  case mutations, and no moderation decision controls. Evidence references are
+  plain text only, there are no uploads, URL fetching or previews, and
+  timestamps that cannot be formatted show a safe fallback.
 - The Dashboard computes counts from existing unpaginated list endpoints rather
   than an aggregation endpoint. Moderation History uses the per-user history
   endpoint with a native select and has no global history view, search or
@@ -1037,7 +1087,7 @@ wildcard origin and no allow-credentials header.
 Frontend tests live in `frontend/src/test/` and run with Vitest, jsdom and
 Testing Library using mocked `fetch`, jsdom `sessionStorage` and
 `createMemoryRouter` with the real application routes and providers; they do
-not require the Python backend. Thirty-two test files cover environment
+not require the Python backend. Thirty-three test files cover environment
 configuration (3 tests), routing and shell behavior including Dashboard,
 report, moderation-history, investigation and case integration (23), the API
 client (24), token storage (6), the authentication provider (20),
@@ -1045,15 +1095,19 @@ login/protected routing flows (36), the reports service (59), users service
 (16), moderators service (9), moderation-history service (21), investigation
 service (67), cases service (141), query keys (7), report/user hooks (20),
 moderation-history and shared user/moderator hooks (15), investigation hooks
-(20), case hooks (21), the Report Queue page (12), Report Details page and
-profile cards (16), Investigation Workspace page (22), Case Management page
+(26), case hooks (21), the Report Queue page (12), Report Details page and
+profile cards (16), Investigation Workspace page (50), Case Management page
 (17, including the long-token wrapping regression), Case Details page (18),
 Moderation History page (22), Dashboard page (5), case presentation utilities
 (10), moderation action presentation and sorting (9), Dashboard metrics and
 recent-record utilities (7), authentication cache isolation (11), QueryClient
-setup (2), and the three Part 6 integration suites below (26) for 685 tests
-total. Sprint 8 Part 1 expands the API client, report, investigation and case
-service test files with the mutation transport and service coverage.
+setup (2), the three Part 6 integration suites below (26), and the Sprint 8
+Part 2 write-workflow integration suite (3) for 722 tests total. Sprint 8
+Part 1 expanded the API client, report, investigation and case service test
+files with the mutation transport and service coverage; Part 2 expands
+investigation hook coverage, the Investigation Workspace component suite
+(including 28 write-workflow tests) and adds the real-provider integration
+suite below.
 
 Sprint 7 Part 6 adds three application integration suites that share
 `frontend/src/test/applicationHarness.tsx`: `applicationIntegration.test.tsx`
@@ -1066,6 +1120,17 @@ separate 401 lifecycle coverage). Each suite renders the real `appRoutes` in a
 memory router with the production providers and singleton `QueryClient`,
 unmounts the application and clears the query cache before and after every
 test, and never runs tests concurrently against the shared client.
+
+Sprint 8 Part 2 adds `investigationWriteIntegration.test.tsx` (3 tests), which
+renders the real application routes, providers, authentication lifecycle and
+singleton `QueryClient` against the same shared harness. It covers adding a
+note and an evidence reference through the workspace forms with refreshed
+lists, a failed write preserving the draft and existing data without
+refetching, and a 401 response following the existing session-expiry redirect
+and cache/token clear. The harness now supports synthetic POST handlers for
+report notes and evidence with deterministic IDs and validation responses,
+plus request recording for assertions; no production or external service is
+used.
 
 ### Release readiness (Sprint 7 Part 6)
 
@@ -1114,10 +1179,12 @@ database URLs or private credentials in frontend environment files. Run
 `npm test`, `npm run typecheck`, `npm run lint` and `npm run build` from
 `frontend/`; the command table is above.
 
-**Completed pages and read-only scope.** All implemented pages load real
-backend data without mocking or fabricating it, and the frontend intentionally
-calls read endpoints only. Earlier backend write capabilities remain
-backend-only.
+**Completed pages and read-only scope at Sprint 7 Part 6.** All implemented
+pages load real backend data without mocking or fabricating it, and at that
+release the frontend intentionally called read endpoints only. Sprint 8 Part 2
+later added note and evidence reference creation to `/investigations`; the
+other routes remain read-only and earlier backend write capabilities remain
+backend-only unless noted above.
 
 | Route | Page | Read-only behavior |
 | --- | --- | --- |
@@ -1913,10 +1980,35 @@ height.
 | [06-case-details.png](docs/screenshots/06-case-details.png) | Case Details with chronological activity timeline and associated report links |
 | [07-moderation-history.png](docs/screenshots/07-moderation-history.png) | Moderation History with selected user and newest-first action table |
 
-The screenshots show only the read-only frontend implemented through Sprint 7
-Part 6; no mutation controls are implied.
+The screenshots show the read-only frontend implemented through Sprint 7
+Part 6; the Sprint 8 Part 2 note and evidence forms were added later and are
+not shown.
 
 ## Project Status
+
+Sprint 8, Part 2 (Investigation Write Workflows): added
+`useCreateInvestigationNote` and `useCreateReportEvidence` mutation hooks over
+the existing Part 1 investigation write services, with per-report variables,
+pending/success/error state, no optimistic updates or manual cache writes, and
+`exact` invalidation of only `investigation.notes(reportId)` or
+`investigation.evidence(reportId)` on success (nothing is invalidated on
+failure). Added report-bound, report-keyed note and evidence forms inside the
+Investigation Workspace with accessible labels, safe client non-whitespace
+validation, duplicate-submission prevention, pending/success/error
+announcements, draft preservation on failure and report-switch isolation.
+Errors map 401 to the existing global session-expiry lifecycle and use safe
+fixed messages for 403, 404, 409, 422, network and unexpected failures without
+displaying raw response bodies or structured validation details. Added 6
+mutation-hook tests, 28 workspace write-workflow tests and 3 real-provider
+application integration tests (with synthetic POST support added to the shared
+harness). The frontend now has 722 Vitest tests across 33 files, with passing
+`npm test`, `npm run typecheck`, `npm run lint` and `npm run build`. No
+backend, Part 1 service, API-client, authentication, token-storage, query-key
+definition, QueryClient, route, dependency or lockfile changes were made, and
+case and moderation workflows remain read-only. Editing or deleting notes or
+evidence, uploads, URL fetching, previews, case writes and moderation
+decisions remain out of scope. Part 2 is implemented and locally verified,
+awaits mentor review and formal sign-off; no Part 3 work has begun.
 
 Sprint 8, Part 1 (Mutation Infrastructure): added centralized `apiClient.patch`
 and `apiClient.del` helpers that delegate to the existing request pipeline
