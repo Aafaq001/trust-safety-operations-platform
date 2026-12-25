@@ -31,7 +31,7 @@ Implemented so far:
 - React + TypeScript operations dashboard shell, centralized fetch API client, moderator login/logout, session restoration and protected routes backed by the existing bearer-token API
 - Read-only Report Queue and Report Details integration backed by TanStack Query: URL-driven status filters, report table and summary views, and independently loaded reporter/reported-user profiles
 - Investigation Workspace, Case Management and Case Details integration backed by TanStack Query: URL-driven report selection, report-gated notes and evidence, newest-first case table, case summaries and chronological activity timelines with event-derived associated report links
-- Frontend write workflows for adding investigation notes and evidence references, creating investigation cases, associating existing reports with cases, assigning or unassigning case moderators, and updating case status or priority, with accessible validation, fixed safe error messages, in-page close confirmation and success-only query invalidation
+- Frontend write workflows for adding investigation notes and evidence references, creating investigation cases, associating existing reports with cases, assigning or unassigning case moderators, updating case status or priority, and recording moderation decisions from Report Details, with accessible validation, fixed safe error messages, in-page confirmation, and success-only query invalidation
 - Read-only Operations Dashboard and Moderation History integration backed by TanStack Query: independent summary, breakdown and recent-record sections with per-section loading/error/retry states and no false zeros, plus URL-driven user selection, newest-first moderation action tables, report links, reinstatement support and safe unknown-action fallbacks
 
 Longer-term planned capabilities (not implemented yet):
@@ -40,7 +40,7 @@ Longer-term planned capabilities (not implemented yet):
 - Further report and case management enhancements
 - Moderation analytics
 - AI-assisted moderation
-- Further frontend write workflows beyond notes, evidence references, case creation, report association and case operational controls
+- Further frontend write workflows beyond notes, evidence references, case creation, report association, case operational controls and moderation decisions
 
 ## Technology Stack
 
@@ -93,7 +93,7 @@ trust-safety-operations-platform/
 │   │   ├── components/  Layout components and UI primitives
 │   │   ├── features/    Auth UI/route protection; report, user, moderator, moderation-history, dashboard, investigation and case API services, query hooks, components and presentation utilities
 │   │   ├── lib/         Runtime configuration, native fetch API client, auth events, entity ID and response validation, safe timestamp formatting, query client and query keys
-│   │   ├── pages/       Route-level pages: Dashboard, Report Queue, Report Details, Investigation Workspace, Case Management, Case Details and Moderation History (with write forms on Investigation Workspace, Case Management and Case Details)
+│   │   ├── pages/       Route-level pages: Dashboard, Report Queue, Report Details, Investigation Workspace, Case Management, Case Details and Moderation History (with write forms on Report Details, Investigation Workspace, Case Management and Case Details)
 │   │   ├── services/    sessionStorage token storage and AuthProvider state with query-cache isolation
 │   │   ├── styles/      Global stylesheet
 │   │   ├── test/        Vitest setup plus routing, API client, storage, auth, report, investigation, case, cache and integration tests
@@ -433,8 +433,11 @@ newest-first moderation action tables and safe handling of failures and
 unknown action values. Part 6 adds application-wide integration, authentication
 and error-recovery suites; accessibility, responsive-layout and real-browser
 verification; release screenshots captured from the running application with
-synthetic data; and this release-readiness documentation. No backend code or
-dependency changed.
+synthetic data; and this release-readiness documentation. Sprint 8 Part 5 adds
+the moderation decision workflow to Report Details using the existing
+transactional moderation endpoint and Part 1 write service, with in-page
+confirmation and success-only query invalidation. No backend code or dependency
+changed in the Sprint 7 Parts 1–6 or Sprint 8 Part 5 frontend work.
 
 ### Frontend stack
 
@@ -525,14 +528,15 @@ routes keep their parent navigation link active. Unknown routes stay inside the
 protected shell and render Not Found for authenticated moderators.
 
 The `/reports` route loads the read-only Report Queue and `/reports/:reportId`
-loads a single report with its reporter and reported-user profiles.
-`/investigations` loads the Investigation Workspace with URL-driven report
-selection plus report notes and evidence creation, `/cases` loads the Case
-Management table with case creation, `/cases/:caseId` loads a single case with
-report association, its activity timeline and event-derived associated report
-links, `/` loads the read-only Operations Dashboard, and `/moderation` loads
-read-only Moderation History with URL-driven user selection. Every page loads
-backend data without mocking or fabricating it. Detail routes validate positive
+loads a single report with its reporter and reported-user profiles plus the
+moderation decision workflow. `/investigations` loads the Investigation
+Workspace with URL-driven report selection plus report notes and evidence
+creation, `/cases` loads the Case Management table with case creation,
+`/cases/:caseId` loads a single case with case operational controls, report
+association, its activity timeline and event-derived associated report links,
+`/` loads the read-only Operations Dashboard, and `/moderation` loads read-only
+Moderation History with URL-driven user selection. Every page loads backend
+data without mocking or fabricating it. Detail routes validate positive
 safe-integer IDs and show explicit invalid-ID or not-found states without
 requesting data for invalid IDs; Moderation History likewise removes invalid
 `user_id` values before any history request.
@@ -663,8 +667,9 @@ Part 1 moderation write service. It accepts only the four supported decisions
 (`warning`, `suspension`, `ban`, `dismissal`), rejects blank reasons before
 fetching, sends only `decision` and `reason`, and validates a complete
 `{ report, action }` response including the report ID and action fields.
-`usersApi` remains read-only. No UI component or mutation hook calls the write
-service yet.
+`usersApi` remains read-only. Sprint 8 Part 5 calls this write service only
+through the `useModerateReport` mutation hook behind the Report Details
+moderation decision form; the service itself is unchanged.
 
 The query hooks `useReports(status?)`, `useReport(reportId)` and
 `useUser(userId)` wrap those services. Report and user detail hooks are
@@ -697,7 +702,9 @@ reported-user profiles are loaded independently from `reporter_id` and
 and error/retry state, and each displays username, user ID, country, account
 status, warning count, ban count and banned status. The two profiles have
 distinct headings, descriptions and visual accents, and a link returns to the
-Report Queue.
+Report Queue. After the report loads, Report Details also renders the
+moderation decision form described under
+[Moderation decision workflow](#moderation-decision-workflow-sprint-8-part-5).
 
 **Authentication cache isolation.** `AuthProvider` obtains the existing
 `QueryClient` via `useQueryClient()` and calls `queryClient.clear()` when: a
@@ -778,11 +785,11 @@ state-transition rules remain authoritative. Part 1 intentionally added no
 React mutation hooks, query invalidation or UI controls. Sprint 8 Part 2 builds
 investigation note and evidence creation on the two investigation write
 services, Part 3 built case creation and report association on
-`casesApi.createCase` and `casesApi.addReportToCase`, and Part 4 builds case
+`casesApi.createCase` and `casesApi.addReportToCase`, Part 4 builds case
 assignment, unassignment, status and priority controls on
 `casesApi.assignCase`, `casesApi.unassignCase`, `casesApi.updateCaseStatus`
-and `casesApi.updateCasePriority`; the moderation service still has no UI
-control.
+and `casesApi.updateCasePriority`, and Part 5 builds the moderation decision
+workflow on `reportsApi.moderateReport`.
 
 Entity IDs must be positive safe integers and are rejected before any request
 is sent. Invalid or missing records, non-array list responses, invalid IDs,
@@ -1045,10 +1052,11 @@ notes, creating or uploading evidence, creating cases, associating reports,
 assigning or unassigning cases, changing status or priority, or viewing
 moderation history. Sprint 8 Part 2 later added note and evidence reference
 creation for the selected report, Sprint 8 Part 3 added case creation and report
-association, and Sprint 8 Part 4 added case assignment, unassignment, status and
-priority controls. Editing or deleting notes or evidence, uploads, URL fetching
-or previews, case editing or deletion, moderation decisions and report
-reassignment remain unavailable. Case status transitions and associated-report
+association, Sprint 8 Part 4 added case assignment, unassignment, status and
+priority controls, and Sprint 8 Part 5 later added moderation decisions to
+Report Details. Editing or deleting notes or evidence, uploads, URL fetching
+or previews, case editing or deletion, report reassignment and account
+enforcement remain unavailable. Case status transitions and associated-report
 prerequisites are enforced only by the backend; the frontend does not implement
 a transition matrix or role-based permission gating. Evidence references are
 plain text only. Investigation report selection uses the existing reports list
@@ -1056,6 +1064,117 @@ and is not paginated or searchable; case lists and timelines are not paginated.
 Unknown event types use a generic fallback without detailed fields. Dashboard
 and Moderation History remained placeholders at that point; there are no
 WebSockets, AI features or persisted/offline query cache.
+
+### Moderation decision workflow (Sprint 8 Part 5)
+
+Sprint 8 Part 5 adds the moderation decision workflow to Report Details using
+the existing transactional endpoint and API service
+`reportsApi.moderateReport(reportId, request)` (`POST
+/api/v1/reports/{report_id}/moderation`). No backend route, service, schema,
+model, migration, test, `reportsApi`, API-client, query-key, QueryClient,
+authentication or dependency code changed. The workflow records a moderation
+action and updates the report's workflow status; **it does not enforce a
+suspension or ban on the user's account**, and the UI states that limitation
+explicitly in the form, confirmation and success feedback.
+
+**Hook and invalidation.** `useModerateReport`
+(`frontend/src/features/reports/hooks/useModerateReport.ts`) wraps
+`reportsApi.moderateReport` with `useMutation`. Variables are
+`{ reportId, request }`, and the report ID is taken
+from the mutation variables, so concurrent in-flight mutations remain bound to
+their original report IDs. The hook performs no optimistic updates and no
+manual cache writes. Only after the server confirms success, it awaits exactly
+two invalidations:
+
+- `queryClient.invalidateQueries({ queryKey: queryKeys.reports.all })` — a
+  partial invalidation (no `exact`) of the `["reports"]` key group, which
+  invalidates report lists and details.
+- `queryClient.invalidateQueries({ queryKey: queryKeys.moderationHistory.user(
+  data.report.reported_user_id), exact: true })` — only the returned report's
+  reported-user moderation history.
+
+Failures invalidate nothing. Unrelated users' moderation histories, user
+profiles and unrelated query keys are not invalidated, and moderation history
+is never seeded or manually updated in the cache.
+
+**Decision form and semantics.** `ModerationDecisionForm` is rendered on
+`/reports/:reportId` after the report summary and keyed by report ID. It offers
+a labeled `Decision` select with an empty `Select a decision` placeholder and
+the four supported options — Warning, Suspension, Ban and Dismissal — with no
+preselection, plus a labeled required `Reason` textarea. Local validation
+rejects an empty decision and a blank or whitespace-only reason before any
+request, while preserving the exact entered reason (including surrounding
+whitespace and line breaks) for both display and the request payload. The form
+sends exactly `{ decision, reason }`; no actor ID, assignment target or other
+identity field is accepted from the user.
+
+Submitting a locally valid form does not call the API. It opens an accessible
+in-page confirmation region showing the report ID, selected decision, exact
+reason, and the resulting report status: Warning, Suspension and Ban map to
+`resolved`; Dismissal maps to `dismissed`. The confirmation explains that the
+action will be added to the reported user's moderation history and does not
+directly change the user's account status. Explicit **Confirm decision** and
+**Cancel** buttons are provided; no browser-native confirmation dialog is
+used. Cancel closes the confirmation without an API call and preserves the
+selected decision and reason so the form remains editable. No request is sent
+until **Confirm decision** is activated.
+
+While the mutation is pending, the decision select, reason textarea, confirm and
+cancel controls and the review button are disabled, the form exposes
+`aria-busy="true"`, duplicate submission is prevented, and pending feedback is
+announced in a `role="status"` region. On failure the confirmation closes, the
+safe error appears in a `role="alert"` region, the selected decision and exact
+reason are preserved and the form returns to a usable editable state; no
+success message or status is shown and nothing is invalidated. On success only
+after server acceptance and awaited invalidations, the returned response is
+authoritative: the returned action (preferably its action ID) and returned
+report status drive the success message, the inputs reset, and success is
+announced in a `role="status"` region with the explicit non-enforcement note.
+
+**Backend ownership and safe errors.** The frontend does not hide, disable or
+pre-block the form based on report status or assignment, does not inspect the
+current moderator's role or ownership, implements no eligibility matrix and
+never supplies an actor identity. The backend remains authoritative for active
+moderator authorization, report existence, eligibility (pending and unassigned
+report), decision/reason validation and atomic assignment, status and audit
+action creation. A `409` response is shown as the authoritative workflow state
+conflict and rejects the decision without partial changes.
+
+`frontend/src/features/reports/utils/moderationWriteErrors.ts` maps failures to
+fixed safe messages: `401` preserves the global session-expiry lifecycle
+("Your session has expired. Please sign in again."); `403` moderator not
+permitted; `404` report or related record not found; `409` report state
+conflict; `422` decision or reason validation; `ApiNetworkError` unreachable
+server; `ApiContractError` unexpected malformed response; and any other failure
+to a generic safe message. Raw FastAPI `detail`, validation bodies, response
+bodies or stack traces are never rendered. Local field errors mark only the
+failing field with `aria-invalid` and `aria-describedby`; server errors are
+form-level alerts and never mark unrelated controls invalid. No reinstatement
+option, separate report assignment control, account suspension/ban enforcement,
+account counters/flags, role-based gating, action editing/deletion or AI
+moderation was added.
+
+**Tests and synthetic harness.** New suites cover the hook
+(`moderationHooks.test.tsx`, 4 tests: exact call and pending/success/error,
+exact invalidation set/order and no manual cache writes, no failure
+invalidation, concurrent report-ID binding), the form
+(`moderationDecisionForm.test.tsx`, 19 tests: all four decisions, no
+preselection, local validation, exact payload/reason, confirmation for every
+decision, cancel, confirm, duplicate prevention, pending/success accessibility,
+failure preservation and the full safe-error matrix with raw details hidden) and
+application integration (`moderationIntegration.test.tsx`, 15 tests using real
+routes, providers, authentication lifecycle and singleton QueryClient: all four
+decision outcomes, refreshed report details, server-driven moderation history,
+queue filter updates, cancel, synthetic `409`, intercepted `403`/`404`/`422`/
+`500`, `401` session-expiry redirect and cache/token clear, and malformed
+response rejection). The shared `applicationHarness.tsx` gained a synthetic
+`POST /api/v1/reports/{reportId}/moderation` handler that resolves the acting
+moderator from the authenticated test moderator rather than the request body,
+requires an active moderator, report existence, a pending unassigned report,
+one of the four decisions and a non-blank reason, and atomically assigns the
+report, updates its status and appends the audit action served by the history
+endpoint; validation failures occur before mutation and return raw sentinel
+details that tests assert remain hidden.
 
 ### Dashboard and Moderation History read integration
 
@@ -1158,9 +1277,10 @@ human-readable labels and consistent semantic badge tones; unknown non-blank
 actions render a safe humanized neutral-toned fallback rather than crashing or
 hiding the record. Timestamps use the shared safe formatter.
 
-**Known Part 5 limitations.** Dashboard and Moderation History remain
-read-only: there are no moderation decisions, assignments, user administration
-or other mutations. The Dashboard reads existing list endpoints and computes
+**Known Sprint 7 Part 5 limitations.** At that milestone, Dashboard and
+Moderation History were read-only: there were no moderation decisions,
+assignments, user administration or other mutations. The Dashboard reads
+existing list endpoints and computes
 counts client-side; there is no aggregation endpoint and report/case/user list
 responses are not paginated. Moderation History uses the existing per-user
 endpoint; there is no global moderation history endpoint, search or pagination,
@@ -1211,20 +1331,25 @@ wildcard origin and no allow-credentials header.
 
 ### Current frontend limitations
 
-- Dashboard, Report Queue, Report Details and Moderation History remain
-  read-only; they do not fabricate data, and there are no mutation controls.
-  The Investigation Workspace supports adding investigation notes and evidence
+- Dashboard, Report Queue and Moderation History remain read-only; they do not
+  fabricate data, and there are no mutation controls on those pages. Report
+  Details supports recording moderation decisions through the existing
+  moderation workflow endpoint, but moderation decisions record an action and
+  change report status only; they do not enforce account suspension or banning,
+  change account counters/flags or provide reinstatement.
+- The Investigation Workspace supports adding investigation notes and evidence
   references for the selected report, but not editing or deleting them.
 - Case Management supports creating cases; Case Details supports associating an
   existing report by ID and managing case assignment/unassignment, status (with
   in-page close confirmation) and priority through backend-authoritative
-  controls. There are no UI controls for case editing or deletion, moderation
-  decisions, report reassignment, or note/evidence editing or deletion. The
-  frontend does not perform role-based permission checks or implement the status
-  transition matrix; backend authorization and transition rules are
-  authoritative. Evidence references are plain text only, there are no uploads,
-  URL fetching or previews, and timestamps that cannot be formatted show a safe
-  fallback.
+  controls. There are no UI controls for case editing or deletion, separate
+  report assignment or reassignment, moderation reinstatement, or note/evidence
+  editing or deletion. The frontend does not perform role-based permission
+  checks or implement the status transition matrix or moderation eligibility
+  matrix; backend authorization, transition and workflow rules are
+  authoritative (including `409` conflicts). Evidence references are plain text
+  only, there are no uploads, URL fetching or previews, and timestamps that
+  cannot be formatted show a safe fallback.
 - The Dashboard computes counts from existing unpaginated list endpoints rather
   than an aggregation endpoint. Moderation History uses the per-user history
   endpoint with a native select and has no global history view, search or
@@ -1241,7 +1366,7 @@ wildcard origin and no allow-credentials header.
 Frontend tests live in `frontend/src/test/` and run with Vitest, jsdom and
 Testing Library using mocked `fetch`, jsdom `sessionStorage` and
 `createMemoryRouter` with the real application routes and providers; they do
-not require the Python backend. Thirty-six test files cover environment
+not require the Python backend. Thirty-nine test files cover environment
 configuration (3 tests), routing and shell behavior including Dashboard,
 report, moderation-history, investigation and case integration (23), the API
 client (24), token storage (6), the authentication provider (20),
@@ -1258,8 +1383,10 @@ presentation utilities (10), moderation action presentation and sorting (9),
 Dashboard metrics and recent-record utilities (7), authentication cache
 isolation (11), QueryClient setup (2), the three Part 6 integration suites
 below (26), the Sprint 8 Part 2 write-workflow integration suite (3), the
-Sprint 8 Part 3 case-write integration suite (6), and the Sprint 8 Part 4
-case-operations integration suite (9) for 838 tests total. Sprint 8 Part 1
+Sprint 8 Part 3 case-write integration suite (6), the Sprint 8 Part 4
+case-operations integration suite (9), the Sprint 8 Part 5 moderation mutation
+hook suite (4), moderation decision form suite (19) and moderation workflow
+integration suite (15) for 876 tests total. Sprint 8 Part 1
 expanded the API client, report, investigation and case service test files with
 the mutation transport and service coverage; Part 2 expanded investigation hook
 coverage, the Investigation Workspace component suite (including 28
@@ -1269,7 +1396,9 @@ suites (including 33 write-workflow tests) and added the case-write integration
 suite; Part 4 expanded case hook coverage (16 new tests across assignment,
 unassignment, status and priority mutations), added the case operations
 component suite (45 tests) and added the case-operations integration suite (9
-tests).
+tests); Part 5 expanded report hook coverage with moderation mutation tests (4)
+and added the moderation decision form (19 tests) and moderation workflow
+integration (15 tests) suites.
 
 Sprint 7 Part 6 adds three application integration suites that share
 `frontend/src/test/applicationHarness.tsx`: `applicationIntegration.test.tsx`
@@ -1325,6 +1454,21 @@ updates, role authorization (403), missing records (404), status/report/inactive
 target conflicts (409) and validation failures (422) with deterministic event
 IDs; no production or external service is used.
 
+Sprint 8 Part 5 adds `moderationHooks.test.tsx` (4 tests),
+`moderationDecisionForm.test.tsx` (19 tests) and
+`moderationIntegration.test.tsx` (15 tests). Together they cover all four
+decisions, no preselection, local validation, exact reason preservation, the
+confirmation/cancel/confirm flow, duplicate prevention, pending/success/error
+accessibility, failure-state preservation, every safe error mapping, exact
+success-only query invalidation, report-detail and queue refreshes, server-fed
+moderation history and the `401` session-expiry lifecycle through real routes,
+providers, authentication and singleton `QueryClient`. The shared harness now
+also supports a synthetic `POST /api/v1/reports/{reportId}/moderation` handler
+modeling actor resolution from the authenticated test moderator, active-moderator
+authorization, report existence, pending-and-unassigned eligibility, four
+decisions, non-blank reasons, atomic assignment/status/action append and
+deterministic action IDs; no production or external service is used.
+
 ### Release readiness (Sprint 7 Part 6)
 
 Sprint 7 Part 6 completes final frontend integration and release-readiness
@@ -1372,22 +1516,23 @@ database URLs or private credentials in frontend environment files. Run
 `npm test`, `npm run typecheck`, `npm run lint` and `npm run build` from
 `frontend/`; the command table is above.
 
-**Completed pages and write scope after Sprint 8 Part 4.** All implemented
+**Completed pages and write scope after Sprint 8 Part 5.** All implemented
 pages load real backend data without mocking or fabricating it. Through Sprint
 7 Part 6 the frontend intentionally called read endpoints only. Sprint 8 Part 2
 later added note and evidence reference creation to `/investigations`, Sprint 8
 Part 3 added case creation to `/cases` and report association to
-`/cases/:caseId`, and Sprint 8 Part 4 added case assignment, unassignment,
-status and priority controls to `/cases/:caseId`. Dashboard, Report Queue,
-Report Details and Moderation History remain read-only, and earlier backend
-write capabilities without UI controls remain backend-only unless noted above.
+`/cases/:caseId`, Sprint 8 Part 4 added case assignment, unassignment, status
+and priority controls to `/cases/:caseId`, and Sprint 8 Part 5 added the
+moderation decision workflow to `/reports/:reportId`. Dashboard, Report Queue
+and Moderation History remain read-only, and earlier backend write capabilities
+without UI controls remain backend-only unless noted above.
 
 | Route | Page | Implemented behavior |
 | --- | --- | --- |
 | `/login` | Sign in | Public login outside the shell; validates session and returns to a safe internal destination |
 | `/` | Operations Dashboard | Independent reports, cases, users and moderators reads; client-derived summary counts, breakdowns, recent records and shortcuts |
 | `/reports` | Report Queue | URL-driven `status` filtering over `GET /api/v1/reports` with Refresh and detail links |
-| `/reports/:reportId` | Report Details | Report summary plus independently loaded reporter and reported-user profiles |
+| `/reports/:reportId` | Report Details | Report summary, independently loaded reporter and reported-user profiles, and moderation decision form with in-page confirmation |
 | `/investigations` | Investigation Workspace | URL-driven report selection with report-gated notes and evidence in API order, plus note and evidence reference creation forms |
 | `/cases` | Case Management | Newest-first case table with status/priority badges and detail links, plus a create-case form |
 | `/cases/:caseId` | Case Details | Case summary, case operations panel (assignment/unassignment, status with in-page close confirmation, priority), report-association form, chronological activity timeline and event-derived associated report links |
@@ -1441,12 +1586,18 @@ write capabilities without UI controls remain backend-only unless noted above.
 
 **Known release limitations.** The UI is partially writable: it supports
 creating investigation notes and evidence references, creating cases,
-associating existing reports, and managing case assignment/unassignment, status
-and priority within backend-enforced permissions and transitions. There are no
-controls for moderation decisions, report reassignment, editing or deleting
-notes or evidence, case editing or deletion, or other case mutations. The
-frontend does not implement role-based permission gating or a status-transition
-matrix; the backend remains authoritative. There are no file uploads or evidence
+associating existing reports, managing case assignment/unassignment, status and
+priority, and recording moderation decisions (warning, suspension, ban or
+dismissal) on Report Details within backend-enforced permissions and workflow
+rules. A moderation decision records an audit action and changes report
+workflow status (`resolved` or `dismissed`); it does not enforce account
+suspension or banning, change user account status/counters/flags or provide
+reinstatement. There are no controls for separate report assignment or
+reassignment, editing or deleting notes or evidence, case editing or deletion,
+moderation action editing/deletion, or other case mutations. The frontend does
+not implement role-based permission gating, a status-transition matrix or a
+moderation eligibility matrix; the backend remains authoritative (including
+`409` conflicts). There are no file uploads or evidence
 hosting (evidence references are escaped plain text), no pagination or infinite
 scroll, no
 real-time/WebSocket updates
@@ -2184,10 +2335,53 @@ height.
 
 The screenshots show the read-only frontend implemented through Sprint 7
 Part 6; the Sprint 8 Part 2 note and evidence forms, Part 3 case creation and
-report association forms, and Part 4 case operational controls were added later
-and are not shown.
+report association forms, Part 4 case operational controls, and Part 5
+moderation decision workflow were added later and are not shown.
 
 ## Project Status
+
+Sprint 8, Part 5 (Moderation Decision Workflow): added `useModerateReport` over
+the existing `reportsApi.moderateReport` service with `{ reportId, request }`
+variables, no optimistic updates or manual cache writes, and exact
+success-only invalidation of `queryKeys.reports.all` (partial, no `exact`) and
+`queryKeys.moderationHistory.user(data.report.reported_user_id)` with
+`exact: true` (nothing is invalidated on failure). Added
+`ModerationDecisionForm` to `/reports/:reportId` after the report summary:
+labeled Decision select (Warning, Suspension, Ban, Dismissal; empty placeholder,
+no preselection), labeled required Reason textarea with local trim validation
+that preserves the exact entered reason, and an accessible in-page confirmation
+showing report ID, decision, reason, resulting status (`resolved` for
+warning/suspension/ban, `dismissed` for dismissal) and an explicit statement
+that the action is added to moderation history but does not directly change the
+user's account status. Confirm only after explicit confirmation; Cancel
+preserves inputs and makes no request. Pending disables controls, sets
+`aria-busy`, prevents duplicates and announces status; failure shows a safe
+`role="alert"`, closes confirmation and preserves inputs; success waits for API
+acceptance and awaited invalidations, uses the returned report/action
+authoritatively (including action ID) and announces status. Added
+report-specific `moderationWriteErrors.ts` with fixed safe messages for
+401/403/404/409/422, network, malformed response and unexpected failures while
+preserving the global 401 session-expiry lifecycle and never exposing raw
+details; local field errors alone set `aria-invalid`/`aria-describedby`. The
+form does not gate on report status, assignment, role or ownership and sends no
+actor identity; backend authorization, pending-and-unassigned eligibility,
+atomic assignment/status/action creation and 409 conflicts remain
+authoritative. Added 4 moderation mutation-hook tests, 19 moderation decision
+form tests, 15 real-provider moderation integration tests and a synthetic
+moderation endpoint in the shared harness (actor derived from the authenticated
+test moderator, active check, report existence, pending-and-unassigned
+eligibility, four decisions, non-blank reason, atomic mutation, deterministic
+action ID and served history). The frontend now has 876 Vitest tests across 39
+files, with passing `npm test`, `npm run typecheck`, `npm run lint` and
+`npm run build`. No backend, `reportsApi`, API-client, authentication,
+query-key, QueryClient, route, dependency or lockfile changes were made. Part 5
+remains within the authorized scope: no reinstatement, separate report
+assignment, actual account suspension/ban enforcement, account status or
+counters/flags, role-based gating in React, optimistic updates, manual cache
+writes, action editing/deletion or WebSockets. Part 4 was reviewed and formally
+signed off at commit `41a43dab22cd32d8c630e63285423efa24a7ab43`; Part 5
+followed. Part 5 is implemented and locally verified, awaits mentor review and
+formal sign-off; no Part 6 work has begun.
 
 Sprint 8, Part 4 (Case Operational Controls): added `useAssignCase`,
 `useUnassignCase`, `useUpdateCaseStatus` and `useUpdateCasePriority` mutation
