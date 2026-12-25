@@ -5,6 +5,7 @@ interface CaseWriteErrorMessages {
   conflict: string;
   validation: string;
   fallback: string;
+  notFound?: string;
 }
 
 const SESSION_EXPIRED_MESSAGE =
@@ -28,7 +29,7 @@ export function getCaseWriteErrorMessage(
       case 403:
         return messages.forbidden;
       case 404:
-        return NOT_FOUND_MESSAGE;
+        return messages.notFound ?? NOT_FOUND_MESSAGE;
       case 409:
         return messages.conflict;
       case 422:
