@@ -1,6 +1,7 @@
 import { ApiNetworkError } from "../../../lib/api/apiError";
 import { formatSafeTimestamp } from "../../../lib/format/timestamp";
 import { useInvestigationNotes } from "../hooks/useInvestigationNotes";
+import { InvestigationNoteForm } from "./InvestigationNoteForm";
 
 function getNotesErrorMessage(error: unknown): string {
   if (error instanceof ApiNetworkError) {
@@ -23,6 +24,8 @@ export function InvestigationNotesSection({ reportId }: { reportId: number }) {
       <p className="record-section__description">
         Moderator notes for this report, ordered oldest first.
       </p>
+
+      <InvestigationNoteForm key={reportId} reportId={reportId} />
 
       {isPending ? (
         <p className="record-section__state" role="status">

@@ -1,13 +1,8 @@
 import { ApiNetworkError } from "../../../lib/api/apiError";
 import { formatSafeTimestamp } from "../../../lib/format/timestamp";
 import { useReportEvidence } from "../hooks/useReportEvidence";
-import type { EvidenceType } from "../types/investigation";
-
-const EVIDENCE_TYPE_LABELS: Record<EvidenceType, string> = {
-  url: "URL",
-  text_reference: "Text reference",
-  external_reference: "External reference",
-};
+import { EVIDENCE_TYPE_LABELS } from "../utils/evidencePresentation";
+import { ReportEvidenceForm } from "./ReportEvidenceForm";
 
 function getEvidenceErrorMessage(error: unknown): string {
   if (error instanceof ApiNetworkError) {
@@ -28,6 +23,8 @@ export function ReportEvidenceSection({ reportId }: { reportId: number }) {
         Stored evidence references for this report, ordered oldest first.
         References are displayed as plain text only.
       </p>
+
+      <ReportEvidenceForm key={reportId} reportId={reportId} />
 
       {isPending ? (
         <p className="record-section__state" role="status">
