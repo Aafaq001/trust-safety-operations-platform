@@ -19,6 +19,7 @@ import type {
   ReportEvidence,
 } from "../features/investigation/types/investigation";
 import type { ModerationAction } from "../features/moderation-history/types/moderationAction";
+import { isModerationDecision } from "../features/reports/types/moderation";
 import type { Report } from "../features/reports/types/report";
 import type { User } from "../features/users/types/user";
 import { isValidEntityId } from "../lib/api/identifiers";
@@ -524,6 +525,87 @@ export function createSyntheticApi(options: {
           created,
         ];
         return jsonResponse(created);
+      }
+
+      const reportModerationMatch =
+        /^\/api\/v1\/reports\/([1-9]\d*)\/moderation$/.exec(request.path);
+      if (method === "POST" && reportModerationMatch) {
+        const reportId = Number(reportModerationMatch[1]);
+        const actor = findById(data.moderators, TEST_MODERATOR.id);
+        if (!actor || !actor.is_active) {
+          return jsonResponse(
+            {
+              detail:
+                "Synthetic moderation inactive moderator detail that must stay hidden.",
+            },
+            403,
+          );
+        }
+        const report = findById(data.reports, reportId);
+        if (!report) {
+          return jsonResponse(
+            {
+              detail:
+                "Synthetic moderation missing report detail that must stay hidden.",
+            },
+            404,
+          );
+        }
+        const body = parseJsonObjectBody(request.body);
+        const decision = body?.decision;
+        const reason = body?.reason;
+        if (!isModerationDecision(decision)) {
+          return jsonResponse(
+            {
+              detail: [
+                {
+                  loc: ["body", "decision"],
+                  msg: "Synthetic moderation invalid decision detail that must stay hidden.",
+                },
+              ],
+            },
+            422,
+          );
+        }
+        if (typeof reason !== "string" || reason.trim() === "") {
+          return jsonResponse(
+            {
+              detail: [
+                {
+                  loc: ["body", "reason"],
+                  msg: "Synthetic moderation blank reason detail that must stay hidden.",
+                },
+              ],
+            },
+            422,
+          );
+        }
+        if (report.status !== "pending" || report.assigned_moderator_id !== null) {
+          return jsonResponse(
+            {
+              detail:
+                "Synthetic moderation ineligible report detail that must stay hidden.",
+            },
+            409,
+          );
+        }
+
+        const createdAction = makeModerationAction({
+          id: nextId(Object.values(data.moderationActions).flat()),
+          user_id: report.reported_user_id,
+          moderator_id: actor.id,
+          report_id: report.id,
+          action: decision,
+          reason,
+          created_at: SYNTHETIC_WRITE_TIMESTAMP,
+        });
+        report.assigned_moderator_id = actor.id;
+        report.status = decision === "dismissal" ? "dismissed" : "resolved";
+        data.moderationActions[report.reported_user_id] = [
+          ...(data.moderationActions[report.reported_user_id] ?? []),
+          createdAction,
+        ];
+        return jsonResponse({ report, action: createdAction });
       }
 
       const reportMatch = /^\/api\/v1\/reports\/([1-9]\d*)$/.exec(request.path);
