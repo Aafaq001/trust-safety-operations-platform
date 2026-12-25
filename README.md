@@ -30,7 +30,8 @@ Implemented so far:
 - Moderator login endpoint (`POST /api/v1/auth/token`): verifies the stored Argon2 hash and returns a signed, 30-minute JWT bearer token; every other `/api/v1` endpoint requires that token
 - React + TypeScript operations dashboard shell, centralized fetch API client, moderator login/logout, session restoration and protected routes backed by the existing bearer-token API
 - Read-only Report Queue and Report Details integration backed by TanStack Query: URL-driven status filters, report table and summary views, and independently loaded reporter/reported-user profiles
-- Read-only Investigation Workspace, Case Management and Case Details integration backed by TanStack Query: URL-driven report selection, report-gated notes and evidence, newest-first case table, case summaries and chronological activity timelines with event-derived associated report links
+- Investigation Workspace, Case Management and Case Details integration backed by TanStack Query: URL-driven report selection, report-gated notes and evidence, newest-first case table, case summaries and chronological activity timelines with event-derived associated report links
+- Frontend write workflows for adding investigation notes and evidence references, creating investigation cases, and associating existing reports with cases, with accessible validation, fixed safe error messages and success-only query invalidation
 - Read-only Operations Dashboard and Moderation History integration backed by TanStack Query: independent summary, breakdown and recent-record sections with per-section loading/error/retry states and no false zeros, plus URL-driven user selection, newest-first moderation action tables, report links, reinstatement support and safe unknown-action fallbacks
 
 Longer-term planned capabilities (not implemented yet):
@@ -39,7 +40,7 @@ Longer-term planned capabilities (not implemented yet):
 - Further report and case management enhancements
 - Moderation analytics
 - AI-assisted moderation
-- Frontend write workflows for the existing read-only pages
+- Further frontend write workflows beyond notes, evidence references, case creation and report association
 
 ## Technology Stack
 
@@ -92,7 +93,7 @@ trust-safety-operations-platform/
 │   │   ├── components/  Layout components and UI primitives
 │   │   ├── features/    Auth UI/route protection; report, user, moderator, moderation-history, dashboard, investigation and case API services, query hooks, components and presentation utilities
 │   │   ├── lib/         Runtime configuration, native fetch API client, auth events, entity ID and response validation, safe timestamp formatting, query client and query keys
-│   │   ├── pages/       Route-level pages: read-only Dashboard, Report Queue, Report Details, Investigation Workspace, Case Management, Case Details and Moderation History
+│   │   ├── pages/       Route-level pages: Dashboard, Report Queue, Report Details, Investigation Workspace, Case Management, Case Details and Moderation History (with write forms on Investigation Workspace, Case Management and Case Details)
 │   │   ├── services/    sessionStorage token storage and AuthProvider state with query-cache isolation
 │   │   ├── styles/      Global stylesheet
 │   │   ├── test/        Vitest setup plus routing, API client, storage, auth, report, investigation, case, cache and integration tests
@@ -440,7 +441,7 @@ dependency changed.
 - React 19 and TypeScript with strict checking
 - Vite 8 for development and production builds
 - React Router 7 using `createBrowserRouter` and a reusable `ProtectedRoute`
-- TanStack Query 5.108.9 for read-only server-state caching, installed as an
+- TanStack Query 5.108.9 for server-state caching and mutation workflows, installed as an
   exact dependency
 - Native browser `fetch` behind a centralized API client (no Axios; feature
   code does not call `fetch` directly)
@@ -526,15 +527,15 @@ protected shell and render Not Found for authenticated moderators.
 The `/reports` route loads the read-only Report Queue and `/reports/:reportId`
 loads a single report with its reporter and reported-user profiles.
 `/investigations` loads the Investigation Workspace with URL-driven report
-selection plus report notes and evidence, `/cases` loads the read-only Case
-Management table, `/cases/:caseId` loads a single case with its activity
-timeline and event-derived associated report links, `/` loads the read-only
-Operations Dashboard, and `/moderation` loads read-only Moderation History with
-URL-driven user selection. Every page loads backend data without mocking or
-fabricating it. Detail routes validate positive safe-integer IDs and show
-explicit invalid-ID or not-found states without requesting data for invalid
-IDs; Moderation History likewise removes invalid `user_id` values before any
-history request.
+selection plus report notes and evidence creation, `/cases` loads the Case
+Management table with case creation, `/cases/:caseId` loads a single case with
+report association, its activity timeline and event-derived associated report
+links, `/` loads the read-only Operations Dashboard, and `/moderation` loads
+read-only Moderation History with URL-driven user selection. Every page loads
+backend data without mocking or fabricating it. Detail routes validate positive
+safe-integer IDs and show explicit invalid-ID or not-found states without
+requesting data for invalid IDs; Moderation History likewise removes invalid
+`user_id` values before any history request.
 
 ### API client and authentication
 
@@ -724,7 +725,8 @@ Sprint 7 Part 4 connects the Investigation Workspace, Case Management and Case
 Details pages to the existing read-only backend endpoints; no backend code,
 schema, route, dependency or write operation changed. Services use only the
 established `apiClient` (never direct `fetch`), no server data is copied into
-component state, and no mutation controls were added.
+component state, and that milestone added no mutation controls. Sprint 8 Parts
+2 and 3 later added the write workflows described below.
 
 **Query keys and cache behavior.** `frontend/src/lib/query/queryKeys.ts`
 preserves the existing report and user keys and adds deterministic,
@@ -775,7 +777,9 @@ is accepted; `unassignCase` sends no request body. Backend authorization and
 state-transition rules remain authoritative. Part 1 intentionally added no
 React mutation hooks, query invalidation or UI controls. Sprint 8 Part 2 builds
 investigation note and evidence creation on the two investigation write
-services; the moderation and case write services still have no UI controls.
+services, and Part 3 builds case creation and report association on
+`casesApi.createCase` and `casesApi.addReportToCase`; the moderation and
+remaining case write services still have no UI controls.
 
 Entity IDs must be positive safe integers and are rejected before any request
 is sent. Invalid or missing records, non-array list responses, invalid IDs,
@@ -863,6 +867,57 @@ unreachable, and unexpected failures use a generic message. Raw response bodies
 or structured FastAPI 422 details are never displayed, and success is never
 claimed before the mutation resolves.
 
+**Case write workflows (Sprint 8 Part 3).** A signed-in moderator can create a
+case from `/cases` and associate an existing report with a case from
+`/cases/:caseId`. The create-case form (`CaseCreateForm`) renders in its own
+"Create case" section above the existing case table toolbar. It has a required
+"Title" text field, a required "Priority" select limited to `low`, `normal`,
+`high` and `critical` with visible Low, Normal, High and Critical labels
+(defaulting to `normal`, which is always sent explicitly), and an optional
+"Description" textarea. Title and description have no invented length limits.
+Blank or whitespace-only titles are rejected before any mutation; a blank or
+whitespace-only optional description is omitted from the request rather than
+sent as `""`, while a nonblank description is preserved exactly. The
+`ReportAssociationForm` renders between the case summary and activity timeline
+only after the case loads successfully, and identifies the route case ID in
+visible text and its accessible form name; the case ID comes only from the
+validated route parameter, never from an editable field. Its required numeric
+"Report ID" field accepts only positive safe integers: empty, whitespace, zero,
+negative, decimal, non-numeric, leading-zero and out-of-safe-range values are
+rejected locally before any mutation, without rounding or truncation. The
+request body contains only `{ report_id: parsedReportId }`.
+
+The focused hooks `useCreateCase` and `useAddReportToCase` use the existing
+TanStack Query setup and call the Part 1 `casesApi.createCase` and
+`casesApi.addReportToCase` services. Mutation variables for association carry
+both `caseId` and `request`, so an in-flight association remains bound to its
+original case ID. Neither hook performs optimistic updates or manual cache
+insertion. On success, `useCreateCase` invalidates only
+`queryKeys.cases.list()` with `exact: true`. On success, `useAddReportToCase`
+invalidates `queryKeys.cases.detail(caseId)`, `queryKeys.cases.events(caseId)`
+and `queryKeys.cases.list()` with `exact: true`, allowing the existing
+event-derived "Associated reports" list to refresh through the activity query.
+No query is invalidated on failure.
+
+Both forms prevent duplicate submissions while pending, expose `aria-busy` and
+disable their submit button during a request, and preserve entered values on
+failure. Case creation shows no success claim before the server confirms; after
+the mutation resolves it navigates to `/cases/{newCaseId}` as the accessible
+outcome. Report association clears its field and shows a `role="status"`
+confirmation only after the mutation resolves. Field-level local validation
+errors mark only the failing control `aria-invalid` and link it with
+`aria-describedby` to its own `role="alert"` field message, clearing on edit;
+server and general submission failures stay in a form-level `role="alert"`
+without marking fields invalid. A feature-owned error mapper
+(`frontend/src/features/cases/utils/caseWriteErrors.ts`) preserves the existing
+global 401 session-expiry lifecycle and uses safe fixed messages for 403
+permission denial, 404 missing case or report, 409 conflict or
+already-associated report, 422 validation, network failure and unexpected
+failure. Raw response bodies and structured FastAPI validation details are
+never rendered. No assignment, unassignment, status update, priority update,
+case deletion, report-selection dropdown or note/evidence edit/delete controls
+were added.
+
 **Case Management (`/cases`).** The page uses `useCases()` and renders a
 semantic, keyboard-scrollable table preserving the backend's newest-first
 order. Columns show Case ID (linked to `/cases/{id}`), title, description (or a
@@ -870,46 +925,53 @@ safe empty fallback), status badge, priority badge, assigned moderator ID (or
 `Unassigned`), creator moderator ID, and created/updated timestamps. Status and
 priority values are always shown with text labels, not color alone. The page
 provides loading, empty, safe error with Retry, and manual Refresh states
-(disabled while fetching). There are no assignment, status, priority, deletion
-or other mutation controls.
+(disabled while fetching). It also renders the create-case form described
+above. Apart from case creation, there are no assignment, status, priority,
+deletion or other case mutation controls.
 
 **Case Details and Activity (`/cases/:caseId`).** Non-positive or non-numeric
 route parameters render an "Invalid case ID" state with a back link to `/cases`
 and make no request. Valid IDs load the case summary (ID, title, description,
 status and priority badges, assigned moderator or `Unassigned`, creator
 moderator ID and timestamps); a missing case (`404`) shows "Case not found" and
-other failures show a safe error with Retry. The activity timeline mounts only
-after the case request succeeds, so the case-events request cannot start early.
-The timeline preserves chronological API order and labels all six event types:
-`case_created` (title, status, priority), `report_added` (report ID),
-`case_assigned` and `case_unassigned` (`previous_assigned_moderator_id` and
-`assigned_moderator_id`, with `null` shown as `Unassigned`), `status_changed`
-(previous/new status) and `priority_changed` (previous/new priority). Malformed
-event detail values render safe `Unavailable`/`Unassigned` fallbacks; unknown
-event types show a generic labeled event with a safe no-details fallback, and no
-raw JSON details are dumped. Activity has independent loading, error/retry and
-empty states, so a case remains visible if its events fail.
+other failures show a safe error with Retry. The report-association form keyed
+by the route case ID renders only after the case loads. The activity timeline
+mounts only after the case request succeeds, so the case-events request cannot
+start early. The timeline preserves chronological API order and labels all six
+event types: `case_created` (title, status, priority), `report_added` (report
+ID), `case_assigned` and `case_unassigned` (`previous_assigned_moderator_id`
+and `assigned_moderator_id`, with `null` shown as `Unassigned`),
+`status_changed` (previous/new status) and `priority_changed` (previous/new
+priority). Malformed event detail values render safe `Unavailable`/`Unassigned`
+fallbacks; unknown event types show a generic labeled event with a safe
+no-details fallback, and no raw JSON details are dumped. Activity has
+independent loading, error/retry and empty states, so a case remains visible if
+its events fail.
 
 Associated reports are derived only from events with `event_type ===
 "report_added"` and a valid positive safe-integer `details.report_id`; malformed
 IDs and unrelated event types are ignored, and valid IDs are deduplicated while
 preserving chronological order. Each associated report links to
-`/reports/{id}`. Events and associations are rendered only after the case
-succeeds and the activity query succeeds.
+`/reports/{id}`. After a successful association, the activity query invalidates
+and the newly recorded `report_added` event supplies the updated associated
+reports list; the UI never inserts a fabricated association into the cache.
+Events and associations are rendered only after the case succeeds and the
+activity query succeeds.
 
 **Known Part 4 limitations.** At the close of Sprint 7 Part 4, investigation
 and case integration was read-only: there was no UI for creating or editing
 notes, creating or uploading evidence, creating cases, associating reports,
 assigning or unassigning cases, changing status or priority, or viewing
 moderation history. Sprint 8 Part 2 later added note and evidence reference
-creation for the selected report. Editing or deleting notes or evidence,
-uploads, URL fetching or previews, case writes, assignments and moderation
-decisions remain unavailable. Evidence references are plain text only.
-Investigation report selection uses the existing reports list and is not
-paginated or searchable; case lists and timelines are not paginated. Unknown
-event types use a generic fallback without detailed fields. Dashboard and
-Moderation History remained placeholders at that point; there are no
-WebSockets, AI features or persisted/offline query cache.
+creation for the selected report, and Sprint 8 Part 3 added case creation and
+report association. Editing or deleting notes or evidence, uploads, URL
+fetching or previews, case assignment or status/priority changes, case editing
+or deletion, and moderation decisions remain unavailable. Evidence references
+are plain text only. Investigation report selection uses the existing reports
+list and is not paginated or searchable; case lists and timelines are not
+paginated. Unknown event types use a generic fallback without detailed fields.
+Dashboard and Moderation History remained placeholders at that point; there are
+no WebSockets, AI features or persisted/offline query cache.
 
 ### Dashboard and Moderation History read integration
 
@@ -1065,16 +1127,16 @@ wildcard origin and no allow-credentials header.
 
 ### Current frontend limitations
 
-- Dashboard, Report Queue, Report Details, Case Management, Case Details and
-  Moderation History remain read-only; they do not fabricate data, and there
-  are no mutation controls. The Investigation Workspace supports adding
-  investigation notes and evidence references for the selected report, but not
-  editing or deleting them.
-- Case integration is still read-only: there are no UI controls for creating or
-  associating cases, assignment, status/priority changes, case writes or other
-  case mutations, and no moderation decision controls. Evidence references are
-  plain text only, there are no uploads, URL fetching or previews, and
-  timestamps that cannot be formatted show a safe fallback.
+- Dashboard, Report Queue, Report Details and Moderation History remain
+  read-only; they do not fabricate data, and there are no mutation controls.
+  The Investigation Workspace supports adding investigation notes and evidence
+  references for the selected report, but not editing or deleting them.
+- Case Management supports creating cases and Case Details supports associating
+  an existing report by ID. There are no UI controls for case assignment,
+  unassignment, status/priority changes, case editing or deletion, other case
+  mutations, or moderation decisions. Evidence references are plain text only,
+  there are no uploads, URL fetching or previews, and timestamps that cannot be
+  formatted show a safe fallback.
 - The Dashboard computes counts from existing unpaginated list endpoints rather
   than an aggregation endpoint. Moderation History uses the per-user history
   endpoint with a native select and has no global history view, search or
@@ -1091,7 +1153,7 @@ wildcard origin and no allow-credentials header.
 Frontend tests live in `frontend/src/test/` and run with Vitest, jsdom and
 Testing Library using mocked `fetch`, jsdom `sessionStorage` and
 `createMemoryRouter` with the real application routes and providers; they do
-not require the Python backend. Thirty-three test files cover environment
+not require the Python backend. Thirty-four test files cover environment
 configuration (3 tests), routing and shell behavior including Dashboard,
 report, moderation-history, investigation and case integration (23), the API
 client (24), token storage (6), the authentication provider (20),
@@ -1099,19 +1161,22 @@ login/protected routing flows (36), the reports service (59), users service
 (16), moderators service (9), moderation-history service (21), investigation
 service (67), cases service (141), query keys (7), report/user hooks (20),
 moderation-history and shared user/moderator hooks (15), investigation hooks
-(26), case hooks (21), the Report Queue page (12), Report Details page and
+(26), case hooks (28), the Report Queue page (12), Report Details page and
 profile cards (16), Investigation Workspace page (50), Case Management page
-(17, including the long-token wrapping regression), Case Details page (18),
-Moderation History page (22), Dashboard page (5), case presentation utilities
-(10), moderation action presentation and sorting (9), Dashboard metrics and
-recent-record utilities (7), authentication cache isolation (11), QueryClient
-setup (2), the three Part 6 integration suites below (26), and the Sprint 8
-Part 2 write-workflow integration suite (3) for 722 tests total. Sprint 8
-Part 1 expanded the API client, report, investigation and case service test
-files with the mutation transport and service coverage; Part 2 expands
-investigation hook coverage, the Investigation Workspace component suite
-(including 28 write-workflow tests) and adds the real-provider integration
-suite below.
+(30, including create-case workflow and long-token wrapping regression), Case
+Details page (38, including report-association workflow), Moderation History
+page (22), Dashboard page (5), case presentation utilities (10), moderation
+action presentation and sorting (9), Dashboard metrics and recent-record
+utilities (7), authentication cache isolation (11), QueryClient setup (2), the
+three Part 6 integration suites below (26), the Sprint 8 Part 2 write-workflow
+integration suite (3), and the Sprint 8 Part 3 case-write integration suite
+(6) for 768 tests total. Sprint 8 Part 1 expanded the API client, report,
+investigation and case service test files with the mutation transport and
+service coverage; Part 2 expanded investigation hook coverage, the
+Investigation Workspace component suite (including 28 write-workflow tests)
+and added the real-provider integration suite below; Part 3 expands case hook
+coverage, the Case Management and Case Details component suites (including 33
+write-workflow tests) and adds the case-write integration suite.
 
 Sprint 7 Part 6 adds three application integration suites that share
 `frontend/src/test/applicationHarness.tsx`: `applicationIntegration.test.tsx`
@@ -1135,6 +1200,21 @@ and cache/token clear. The harness now supports synthetic POST handlers for
 report notes and evidence with deterministic IDs and validation responses,
 plus request recording for assertions; no production or external service is
 used.
+
+Sprint 8 Part 3 adds `caseWriteIntegration.test.tsx` (6 tests), which renders
+the real application routes, providers, authentication lifecycle and singleton
+`QueryClient` against the same shared harness. It covers creating a case from
+`/cases` with navigation to `/cases/{id}`, list refresh and the created
+activity event; associating a report from `/cases/:caseId` with refreshed
+detail/activity queries and event-derived associated report links; failed
+creation and failed association preserving form values with no query
+invalidation or refetch; and 401 session-expiry redirects with token,
+session-storage and cache clearing for both workflows. The harness now also
+supports synthetic `POST /api/v1/cases` and
+`POST /api/v1/cases/{caseId}/reports` handlers with deterministic IDs and
+timestamps, validation responses, missing-record 404s and duplicate-association
+409s, while recording requests and unexpected calls for assertions; no
+production or external service is used.
 
 ### Release readiness (Sprint 7 Part 6)
 
@@ -1183,22 +1263,24 @@ database URLs or private credentials in frontend environment files. Run
 `npm test`, `npm run typecheck`, `npm run lint` and `npm run build` from
 `frontend/`; the command table is above.
 
-**Completed pages and read-only scope at Sprint 7 Part 6.** All implemented
-pages load real backend data without mocking or fabricating it, and at that
-release the frontend intentionally called read endpoints only. Sprint 8 Part 2
-later added note and evidence reference creation to `/investigations`; the
-other routes remain read-only and earlier backend write capabilities remain
-backend-only unless noted above.
+**Completed pages and write scope after Sprint 8 Part 3.** All implemented
+pages load real backend data without mocking or fabricating it. Through Sprint
+7 Part 6 the frontend intentionally called read endpoints only. Sprint 8 Part 2
+later added note and evidence reference creation to `/investigations`, and
+Sprint 8 Part 3 added case creation to `/cases` and report association to
+`/cases/:caseId`. Dashboard, Report Queue, Report Details and Moderation
+History remain read-only, and earlier backend write capabilities without UI
+controls remain backend-only unless noted above.
 
-| Route | Page | Read-only behavior |
+| Route | Page | Implemented behavior |
 | --- | --- | --- |
 | `/login` | Sign in | Public login outside the shell; validates session and returns to a safe internal destination |
 | `/` | Operations Dashboard | Independent reports, cases, users and moderators reads; client-derived summary counts, breakdowns, recent records and shortcuts |
 | `/reports` | Report Queue | URL-driven `status` filtering over `GET /api/v1/reports` with Refresh and detail links |
 | `/reports/:reportId` | Report Details | Report summary plus independently loaded reporter and reported-user profiles |
-| `/investigations` | Investigation Workspace | URL-driven report selection with report-gated notes and evidence in API order |
-| `/cases` | Case Management | Newest-first case table with status/priority badges and detail links |
-| `/cases/:caseId` | Case Details | Case summary, chronological activity timeline and event-derived associated report links |
+| `/investigations` | Investigation Workspace | URL-driven report selection with report-gated notes and evidence in API order, plus note and evidence reference creation forms |
+| `/cases` | Case Management | Newest-first case table with status/priority badges and detail links, plus a create-case form |
+| `/cases/:caseId` | Case Details | Case summary, report-association form, chronological activity timeline and event-derived associated report links |
 | `/moderation` | Moderation History | URL-driven user selection over the per-user moderation-actions endpoint with newest-first action table and report links |
 
 **Final verification results (2026-12-23).**
@@ -1247,11 +1329,14 @@ backend-only unless noted above.
   at 1440x900; other viewport combinations were verified with DOM/layout
   measurements rather than full visual review.
 
-**Known release limitations.** The UI is read-only: there are no controls for
-moderation decisions, report assignment, note or evidence creation, case
-creation, report association, case assignment or status/priority changes.
-There are no file uploads or evidence hosting (evidence references are escaped
-plain text), no pagination or infinite scroll, no real-time/WebSocket updates
+**Known release limitations.** The UI is partially writable: it supports
+creating investigation notes and evidence references, creating cases and
+associating existing reports. There are no controls for moderation decisions,
+report assignment, editing or deleting notes or evidence, case assignment or
+unassignment, case status/priority changes, case editing or deletion, or other
+case mutations. There are no file uploads or evidence hosting (evidence
+references are escaped plain text), no pagination or infinite scroll, no
+real-time/WebSocket updates
 (refreshes are manual or query retries), and no AI moderation features.
 Dashboard metrics are derived client-side from existing list endpoints rather
 than an aggregation endpoint; Moderation History uses the existing per-user
@@ -1985,10 +2070,37 @@ height.
 | [07-moderation-history.png](docs/screenshots/07-moderation-history.png) | Moderation History with selected user and newest-first action table |
 
 The screenshots show the read-only frontend implemented through Sprint 7
-Part 6; the Sprint 8 Part 2 note and evidence forms were added later and are
-not shown.
+Part 6; the Sprint 8 Part 2 note and evidence forms and Part 3 case creation
+and report association forms were added later and are not shown.
 
 ## Project Status
+
+Sprint 8, Part 3 (Case Creation and Report Association): added
+`useCreateCase` and `useAddReportToCase` mutation hooks over the existing Part
+1 case write services, with exact success-only invalidation
+(`cases.list()` for creation; `cases.detail(caseId)`, `cases.events(caseId)`
+and `cases.list()` for association), no optimistic updates or manual cache
+writes, and association variables bound to the original case ID. Added a
+create-case form on `/cases` (required non-whitespace title, priority selector
+defaulting to `normal`, optional description omitted when blank, draft
+preservation on failure, and navigation to `/cases/{id}` only after server
+confirmation) and a report-association form on `/cases/:caseId` (numeric
+positive-safe-integer Report ID validation, route-derived case ID, success
+confirmation and refreshed event-derived associated-report list). Added a
+feature-owned safe error mapper (`caseWriteErrors.ts`) preserving the global
+401 lifecycle and fixed messages for 403/404/409/422/network/unexpected
+failures without raw response details; local field errors remain separate from
+form-level alerts. Added 7 case mutation-hook tests, 13 Case Management
+create-form tests, 20 Case Details association tests and 6 real-provider
+application integration tests, with synthetic POST handlers for cases and
+case-report associations in the shared harness. The frontend now has 768
+Vitest tests across 34 files, with passing `npm test`, `npm run typecheck`,
+`npm run lint` and `npm run build`. No backend, Part 1 service, API-client,
+authentication, token-storage, query-key definition, QueryClient, route,
+dependency or lockfile changes were made. Moderation, assignment, unassignment,
+status/priority update, case edit/delete and note/evidence edit/delete
+workflows remain unimplemented. Part 3 is implemented and locally verified,
+awaits mentor review and formal sign-off; no Part 4 work has begun.
 
 Sprint 8, Part 2 (Investigation Write Workflows): added
 `useCreateInvestigationNote` and `useCreateReportEvidence` mutation hooks over
@@ -2009,10 +2121,11 @@ harness). The frontend now has 722 Vitest tests across 33 files, with passing
 `npm test`, `npm run typecheck`, `npm run lint` and `npm run build`. No
 backend, Part 1 service, API-client, authentication, token-storage, query-key
 definition, QueryClient, route, dependency or lockfile changes were made, and
-case and moderation workflows remain read-only. Editing or deleting notes or
-evidence, uploads, URL fetching, previews, case writes and moderation
-decisions remain out of scope. Part 2 is implemented and locally verified,
-awaits mentor review and formal sign-off; no Part 3 work has begun.
+case and moderation workflows remained read-only at that milestone. Editing or
+deleting notes or evidence, uploads, URL fetching, previews, case writes and
+moderation decisions were out of scope for Part 2. Part 2 was reviewed and
+formally signed off at commit `c0a9bce6b82d9474d49498fcdc6d3aad3619a585`;
+Part 3 followed.
 
 Sprint 8, Part 1 (Mutation Infrastructure): added centralized `apiClient.patch`
 and `apiClient.del` helpers that delegate to the existing request pipeline
