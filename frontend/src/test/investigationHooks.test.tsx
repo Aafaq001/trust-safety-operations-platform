@@ -3,13 +3,17 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { investigationApi } from "../features/investigation/api/investigationApi";
+import { useCreateInvestigationNote } from "../features/investigation/hooks/useCreateInvestigationNote";
+import { useCreateReportEvidence } from "../features/investigation/hooks/useCreateReportEvidence";
 import { useInvestigationNotes } from "../features/investigation/hooks/useInvestigationNotes";
 import { useReportEvidence } from "../features/investigation/hooks/useReportEvidence";
 import type {
   InvestigationNote,
+  InvestigationNoteCreate,
   ReportEvidence,
+  ReportEvidenceCreate,
 } from "../features/investigation/types/investigation";
-import { ApiError } from "../lib/api/apiError";
+import { ApiError, ApiNetworkError } from "../lib/api/apiError";
 import { createQueryClient } from "../lib/query/queryClient";
 import { queryKeys } from "../lib/query/queryKeys";
 import { deferred } from "./testAuth";
@@ -22,11 +26,50 @@ vi.mock("../features/investigation/api/investigationApi", () => ({
   investigationApi: {
     listInvestigationNotes: vi.fn(),
     listReportEvidence: vi.fn(),
+    createInvestigationNote: vi.fn(),
+    createReportEvidence: vi.fn(),
   },
 }));
 
 const listNotesMock = vi.mocked(investigationApi.listInvestigationNotes);
 const listEvidenceMock = vi.mocked(investigationApi.listReportEvidence);
+const createNoteMock = vi.mocked(investigationApi.createInvestigationNote);
+const createEvidenceMock = vi.mocked(investigationApi.createReportEvidence);
+
+const NOTE_REQUEST: InvestigationNoteCreate = {
+  content: "Cross-checked the reported thread and linked posts.",
+};
+const EVIDENCE_REQUEST: ReportEvidenceCreate = {
+  evidence_type: "url",
+  reference: "https://example.com/evidence/1",
+  description: "Public post containing the reported message.",
+};
+
+function seedRelatedQueries(queryClient: ReturnType<typeof createQueryClient>) {
+  queryClient.setQueryData(queryKeys.investigation.notes(101), []);
+  queryClient.setQueryData(queryKeys.investigation.notes(102), []);
+  queryClient.setQueryData(queryKeys.investigation.evidence(101), []);
+  queryClient.setQueryData(queryKeys.investigation.evidence(102), []);
+  queryClient.setQueryData(queryKeys.reports.list(), []);
+}
+
+function expectOnlyInvalidated(
+  queryClient: ReturnType<typeof createQueryClient>,
+  invalidatedKey: readonly unknown[],
+) {
+  const keys = [
+    queryKeys.investigation.notes(101),
+    queryKeys.investigation.notes(102),
+    queryKeys.investigation.evidence(101),
+    queryKeys.investigation.evidence(102),
+    queryKeys.reports.list(),
+  ];
+  for (const key of keys) {
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(
+      JSON.stringify(key) === JSON.stringify(invalidatedKey),
+    );
+  }
+}
 
 function renderWithQueryClient<T>(callback: () => T) {
   const queryClient = createQueryClient();
@@ -39,6 +82,8 @@ function renderWithQueryClient<T>(callback: () => T) {
 beforeEach(() => {
   listNotesMock.mockReset();
   listEvidenceMock.mockReset();
+  createNoteMock.mockReset();
+  createEvidenceMock.mockReset();
 });
 
 describe("useInvestigationNotes", () => {
@@ -301,5 +346,202 @@ describe("useReportEvidence", () => {
     expect(queryKeys.investigation.notes(101)).not.toEqual(
       queryKeys.investigation.evidence(101),
     );
+  });
+});
+
+describe("useCreateInvestigationNote", () => {
+  it("calls createInvestigationNote with the report ID and content and exposes pending and success states", async () => {
+    const pending = deferred<InvestigationNote>();
+    createNoteMock.mockReturnValueOnce(pending.promise);
+    const { result } = renderWithQueryClient(() =>
+      useCreateInvestigationNote(),
+    );
+
+    act(() => {
+      result.current.mutate({ reportId: 101, request: NOTE_REQUEST });
+    });
+
+    await waitFor(() => {
+      expect(result.current.isPending).toBe(true);
+    });
+    expect(result.current.isSuccess).toBe(false);
+    expect(result.current.data).toBeUndefined();
+    expect(createNoteMock).toHaveBeenCalledTimes(1);
+    expect(createNoteMock).toHaveBeenCalledWith(101, NOTE_REQUEST);
+
+    const created = makeInvestigationNote({
+      id: 703,
+      report_id: 101,
+      content: NOTE_REQUEST.content,
+    });
+    await act(async () => {
+      pending.resolve(created);
+    });
+
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    expect(result.current.isPending).toBe(false);
+    expect(result.current.data).toEqual(created);
+  });
+
+  it("invalidates only the notes query for the submitted report after success", async () => {
+    const created = makeInvestigationNote({
+      id: 703,
+      report_id: 102,
+      content: NOTE_REQUEST.content,
+    });
+    createNoteMock.mockResolvedValueOnce(created);
+    const { result, queryClient } = renderWithQueryClient(() =>
+      useCreateInvestigationNote(),
+    );
+    seedRelatedQueries(queryClient);
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    act(() => {
+      result.current.mutate({ reportId: 102, request: NOTE_REQUEST });
+    });
+
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.investigation.notes(102),
+      exact: true,
+    });
+    expectOnlyInvalidated(queryClient, queryKeys.investigation.notes(102));
+  });
+
+  it("exposes error state and does not invalidate any query on failure", async () => {
+    const failure = new ApiError({
+      status: 409,
+      message: "The report state conflicts with this action.",
+      path: "/api/v1/reports/101/notes",
+    });
+    createNoteMock.mockRejectedValueOnce(failure);
+    const { result, queryClient } = renderWithQueryClient(() =>
+      useCreateInvestigationNote(),
+    );
+    seedRelatedQueries(queryClient);
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    act(() => {
+      result.current.mutate({ reportId: 101, request: NOTE_REQUEST });
+    });
+
+    await waitFor(() => {
+      expect(result.current.isError).toBe(true);
+    });
+    expect(result.current.isPending).toBe(false);
+    expect(result.current.error).toBe(failure);
+    expect(result.current.data).toBeUndefined();
+    expect(invalidateSpy).not.toHaveBeenCalled();
+    for (const key of [
+      queryKeys.investigation.notes(101),
+      queryKeys.investigation.notes(102),
+      queryKeys.investigation.evidence(101),
+      queryKeys.investigation.evidence(102),
+      queryKeys.reports.list(),
+    ]) {
+      expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
+    }
+  });
+});
+
+describe("useCreateReportEvidence", () => {
+  it("calls createReportEvidence with all three request fields and exposes pending and success states", async () => {
+    const pending = deferred<ReportEvidence>();
+    createEvidenceMock.mockReturnValueOnce(pending.promise);
+    const { result } = renderWithQueryClient(() => useCreateReportEvidence());
+
+    act(() => {
+      result.current.mutate({ reportId: 101, request: EVIDENCE_REQUEST });
+    });
+
+    await waitFor(() => {
+      expect(result.current.isPending).toBe(true);
+    });
+    expect(result.current.isSuccess).toBe(false);
+    expect(createEvidenceMock).toHaveBeenCalledTimes(1);
+    expect(createEvidenceMock).toHaveBeenCalledWith(101, EVIDENCE_REQUEST);
+
+    const created = makeReportEvidence({
+      id: 803,
+      report_id: 101,
+      evidence_type: EVIDENCE_REQUEST.evidence_type,
+      reference: EVIDENCE_REQUEST.reference,
+      description: EVIDENCE_REQUEST.description,
+    });
+    await act(async () => {
+      pending.resolve(created);
+    });
+
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    expect(result.current.isPending).toBe(false);
+    expect(result.current.data).toEqual(created);
+  });
+
+  it("invalidates only the evidence query for the submitted report after success", async () => {
+    const created = makeReportEvidence({
+      id: 803,
+      report_id: 101,
+      evidence_type: EVIDENCE_REQUEST.evidence_type,
+      reference: EVIDENCE_REQUEST.reference,
+      description: EVIDENCE_REQUEST.description,
+    });
+    createEvidenceMock.mockResolvedValueOnce(created);
+    const { result, queryClient } = renderWithQueryClient(() =>
+      useCreateReportEvidence(),
+    );
+    seedRelatedQueries(queryClient);
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    act(() => {
+      result.current.mutate({ reportId: 101, request: EVIDENCE_REQUEST });
+    });
+
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.investigation.evidence(101),
+      exact: true,
+    });
+    expectOnlyInvalidated(queryClient, queryKeys.investigation.evidence(101));
+  });
+
+  it("exposes network error state and does not invalidate any query on failure", async () => {
+    const failure = new ApiNetworkError("Failed to fetch");
+    createEvidenceMock.mockRejectedValueOnce(failure);
+    const { result, queryClient } = renderWithQueryClient(() =>
+      useCreateReportEvidence(),
+    );
+    seedRelatedQueries(queryClient);
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    act(() => {
+      result.current.mutate({ reportId: 101, request: EVIDENCE_REQUEST });
+    });
+
+    await waitFor(() => {
+      expect(result.current.isError).toBe(true);
+    });
+    expect(result.current.isPending).toBe(false);
+    expect(result.current.error).toBe(failure);
+    expect(result.current.data).toBeUndefined();
+    expect(invalidateSpy).not.toHaveBeenCalled();
+    for (const key of [
+      queryKeys.investigation.notes(101),
+      queryKeys.investigation.notes(102),
+      queryKeys.investigation.evidence(101),
+      queryKeys.investigation.evidence(102),
+      queryKeys.reports.list(),
+    ]) {
+      expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
+    }
   });
 });
