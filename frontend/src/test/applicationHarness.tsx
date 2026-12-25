@@ -7,9 +7,13 @@ import type { Moderator } from "../features/auth/types/auth";
 import type {
   CaseEvent,
   CaseReport,
+  CaseStatus,
   InvestigationCase,
 } from "../features/cases/types/case";
-import { isCasePriority } from "../features/cases/types/case";
+import {
+  isCasePriority,
+  isCaseStatus,
+} from "../features/cases/types/case";
 import type {
   InvestigationNote,
   ReportEvidence,
@@ -309,6 +313,22 @@ const SYNTHETIC_EVIDENCE_TYPES = new Set([
   "external_reference",
 ]);
 
+const SYNTHETIC_STATUS_TRANSITIONS: Record<
+  CaseStatus,
+  readonly CaseStatus[]
+> = {
+  open: ["investigating"],
+  investigating: ["pending_review", "resolved"],
+  pending_review: ["investigating", "resolved"],
+  resolved: ["investigating", "closed"],
+  closed: ["investigating"],
+};
+
+const SYNTHETIC_ASSIGNMENT_OVERRIDE_ROLES = new Set([
+  "senior_moderator",
+  "administrator",
+]);
+
 export function createSyntheticApi(options: {
   data?: SyntheticBackendData;
   intercept?: Interceptor;
@@ -318,6 +338,32 @@ export function createSyntheticApi(options: {
   const unexpectedRequests: string[] = [];
   let nextCaseReportId = 951;
   const SYNTHETIC_WRITE_TIMESTAMP = "2026-08-18T12:00:00Z";
+
+  function appendCaseEvent(
+    caseId: number,
+    eventType: string,
+    details: Record<string, unknown>,
+  ): CaseEvent {
+    const allEvents = Object.values(data.caseEvents).flat();
+    const event = makeCaseEvent({
+      id: nextId(allEvents),
+      case_id: caseId,
+      moderator_id: TEST_MODERATOR.id,
+      event_type: eventType,
+      details,
+      created_at: SYNTHETIC_WRITE_TIMESTAMP,
+    });
+    data.caseEvents[caseId] = [...(data.caseEvents[caseId] ?? []), event];
+    return event;
+  }
+
+  function hasAssociatedReport(caseId: number): boolean {
+    return (data.caseEvents[caseId] ?? []).some(
+      (event) =>
+        event.event_type === "report_added" &&
+        isValidEntityId(event.details.report_id),
+    );
+  }
 
   const fetchMock = vi.fn(
     async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -626,6 +672,214 @@ export function createSyntheticApi(options: {
           }),
         ];
         return jsonResponse(created);
+      }
+
+      const caseAssignmentMatch =
+        /^\/api\/v1\/cases\/([1-9]\d*)\/assignment$/.exec(request.path);
+      if (method === "PATCH" && caseAssignmentMatch) {
+        const caseId = Number(caseAssignmentMatch[1]);
+        const caseItem = findById(data.cases, caseId);
+        if (!caseItem) {
+          return jsonResponse({ detail: "Case not found." }, 404);
+        }
+        const body = parseJsonObjectBody(request.body);
+        const targetModeratorId = body?.target_moderator_id;
+        if (
+          typeof targetModeratorId !== "number" ||
+          !isValidEntityId(targetModeratorId)
+        ) {
+          return jsonResponse(
+            {
+              detail: [
+                {
+                  loc: ["body", "target_moderator_id"],
+                  msg: "Moderator ID must be a positive integer",
+                },
+              ],
+            },
+            422,
+          );
+        }
+        const targetModerator = findById(data.moderators, targetModeratorId);
+        if (!targetModerator) {
+          return jsonResponse(
+            { detail: "Synthetic assignment missing moderator detail." },
+            404,
+          );
+        }
+        if (!targetModerator.is_active) {
+          return jsonResponse(
+            {
+              detail:
+                "Synthetic assignment inactive target detail that must stay hidden.",
+            },
+            409,
+          );
+        }
+        const currentAssignedId = caseItem.assigned_moderator_id;
+        if (!SYNTHETIC_ASSIGNMENT_OVERRIDE_ROLES.has(TEST_MODERATOR.role)) {
+          if (currentAssignedId === null) {
+            if (targetModerator.id !== TEST_MODERATOR.id) {
+              return jsonResponse(
+                {
+                  detail:
+                    "Synthetic assignment forbidden detail that must stay hidden.",
+                },
+                403,
+              );
+            }
+          } else if (currentAssignedId === TEST_MODERATOR.id) {
+            if (targetModerator.id !== TEST_MODERATOR.id) {
+              return jsonResponse(
+                {
+                  detail:
+                    "Synthetic reassignment forbidden detail that must stay hidden.",
+                },
+                403,
+              );
+            }
+          } else {
+            return jsonResponse(
+              {
+                detail:
+                  "Synthetic takeover forbidden detail that must stay hidden.",
+              },
+              403,
+            );
+          }
+        }
+        if (targetModerator.id === currentAssignedId) {
+          return jsonResponse(caseItem);
+        }
+        caseItem.assigned_moderator_id = targetModerator.id;
+        caseItem.updated_at = SYNTHETIC_WRITE_TIMESTAMP;
+        appendCaseEvent(caseId, "case_assigned", {
+          previous_assigned_moderator_id: currentAssignedId,
+          assigned_moderator_id: targetModerator.id,
+        });
+        return jsonResponse(caseItem);
+      }
+
+      if (method === "DELETE" && caseAssignmentMatch) {
+        const caseId = Number(caseAssignmentMatch[1]);
+        const caseItem = findById(data.cases, caseId);
+        if (!caseItem) {
+          return jsonResponse({ detail: "Case not found." }, 404);
+        }
+        const currentAssignedId = caseItem.assigned_moderator_id;
+        if (currentAssignedId === null) {
+          return jsonResponse(caseItem);
+        }
+        if (
+          !SYNTHETIC_ASSIGNMENT_OVERRIDE_ROLES.has(TEST_MODERATOR.role) &&
+          currentAssignedId !== TEST_MODERATOR.id
+        ) {
+          return jsonResponse(
+            {
+              detail:
+                "Synthetic unassignment forbidden detail that must stay hidden.",
+            },
+            403,
+          );
+        }
+        caseItem.assigned_moderator_id = null;
+        caseItem.updated_at = SYNTHETIC_WRITE_TIMESTAMP;
+        appendCaseEvent(caseId, "case_unassigned", {
+          previous_assigned_moderator_id: currentAssignedId,
+          assigned_moderator_id: null,
+        });
+        return jsonResponse(caseItem);
+      }
+
+      const caseStatusMatch = /^\/api\/v1\/cases\/([1-9]\d*)\/status$/.exec(
+        request.path,
+      );
+      if (method === "PATCH" && caseStatusMatch) {
+        const caseId = Number(caseStatusMatch[1]);
+        const caseItem = findById(data.cases, caseId);
+        if (!caseItem) {
+          return jsonResponse({ detail: "Case not found." }, 404);
+        }
+        const body = parseJsonObjectBody(request.body);
+        const status = body?.status;
+        if (typeof status !== "string" || !isCaseStatus(status)) {
+          return jsonResponse(
+            {
+              detail: [
+                { loc: ["body", "status"], msg: "Invalid case status" },
+              ],
+            },
+            422,
+          );
+        }
+        if (status === caseItem.status) {
+          return jsonResponse(caseItem);
+        }
+        const allowedTransitions =
+          SYNTHETIC_STATUS_TRANSITIONS[caseItem.status];
+        if (!allowedTransitions.includes(status)) {
+          return jsonResponse(
+            {
+              detail:
+                "Synthetic invalid status transition detail that must stay hidden.",
+            },
+            409,
+          );
+        }
+        if (
+          (status === "resolved" || status === "closed") &&
+          !hasAssociatedReport(caseId)
+        ) {
+          return jsonResponse(
+            {
+              detail:
+                "Synthetic missing associated report detail that must stay hidden.",
+            },
+            409,
+          );
+        }
+        const previousStatus = caseItem.status;
+        caseItem.status = status;
+        caseItem.updated_at = SYNTHETIC_WRITE_TIMESTAMP;
+        appendCaseEvent(caseId, "status_changed", {
+          previous_status: previousStatus,
+          new_status: status,
+        });
+        return jsonResponse(caseItem);
+      }
+
+      const casePriorityMatch = /^\/api\/v1\/cases\/([1-9]\d*)\/priority$/.exec(
+        request.path,
+      );
+      if (method === "PATCH" && casePriorityMatch) {
+        const caseId = Number(casePriorityMatch[1]);
+        const caseItem = findById(data.cases, caseId);
+        if (!caseItem) {
+          return jsonResponse({ detail: "Case not found." }, 404);
+        }
+        const body = parseJsonObjectBody(request.body);
+        const priority = body?.priority;
+        if (typeof priority !== "string" || !isCasePriority(priority)) {
+          return jsonResponse(
+            {
+              detail: [
+                { loc: ["body", "priority"], msg: "Invalid case priority" },
+              ],
+            },
+            422,
+          );
+        }
+        if (priority === caseItem.priority) {
+          return jsonResponse(caseItem);
+        }
+        const previousPriority = caseItem.priority;
+        caseItem.priority = priority;
+        caseItem.updated_at = SYNTHETIC_WRITE_TIMESTAMP;
+        appendCaseEvent(caseId, "priority_changed", {
+          previous_priority: previousPriority,
+          new_priority: priority,
+        });
+        return jsonResponse(caseItem);
       }
 
       const caseEventsMatch = /^\/api\/v1\/cases\/([1-9]\d*)\/events$/.exec(
