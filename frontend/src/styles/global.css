@@ -923,6 +923,14 @@ a {
   gap: 0.65rem;
 }
 
+.moderation-confirmation__details {
+  margin-top: 0.25rem;
+}
+
+.moderation-confirmation__reason {
+  white-space: pre-wrap;
+}
+
 .record-section__state,
 .record-section__empty {
   margin: 1rem 0 0;
