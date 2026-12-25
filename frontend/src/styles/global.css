@@ -880,6 +880,10 @@ a {
   align-self: flex-start;
 }
 
+.case-create-section {
+  margin-bottom: 1.25rem;
+}
+
 .record-section__state,
 .record-section__empty {
   margin: 1rem 0 0;

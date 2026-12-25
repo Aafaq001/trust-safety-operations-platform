@@ -1,4 +1,5 @@
 import { PageHeader } from "../components/layout/PageHeader";
+import { CaseCreateForm } from "../features/cases/components/CaseCreateForm";
 import { CaseTable } from "../features/cases/components/CaseTable";
 import { useCases } from "../features/cases/hooks/useCases";
 import { ApiNetworkError } from "../lib/api/apiError";
@@ -21,6 +22,8 @@ export function CaseManagementPage() {
         title="Case Management"
         description="Track investigation cases, assignments, and status."
       />
+
+      <CaseCreateForm />
 
       <div className="report-toolbar">
         <button
