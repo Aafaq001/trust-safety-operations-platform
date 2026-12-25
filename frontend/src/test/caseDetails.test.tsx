@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { casesApi } from "../features/cases/api/casesApi";
+import { moderatorsApi } from "../features/moderators/api/moderatorsApi";
 import type {
   CaseEvent,
   CaseReport,
@@ -19,7 +20,7 @@ import type {
 import { ApiError, ApiNetworkError } from "../lib/api/apiError";
 import { createQueryClient } from "../lib/query/queryClient";
 import { CaseDetailsPage } from "../pages/CaseDetailsPage";
-import { deferred } from "./testAuth";
+import { TEST_MODERATOR, deferred } from "./testAuth";
 import {
   makeCase,
   makeCaseEvent,
@@ -34,12 +35,23 @@ vi.mock("../features/cases/api/casesApi", () => ({
     getCaseEvents: vi.fn(),
     createCase: vi.fn(),
     addReportToCase: vi.fn(),
+    assignCase: vi.fn(),
+    unassignCase: vi.fn(),
+    updateCaseStatus: vi.fn(),
+    updateCasePriority: vi.fn(),
+  },
+}));
+
+vi.mock("../features/moderators/api/moderatorsApi", () => ({
+  moderatorsApi: {
+    listModerators: vi.fn(),
   },
 }));
 
 const getCaseMock = vi.mocked(casesApi.getCase);
 const getCaseEventsMock = vi.mocked(casesApi.getCaseEvents);
 const addReportToCaseMock = vi.mocked(casesApi.addReportToCase);
+const listModeratorsMock = vi.mocked(moderatorsApi.listModerators);
 
 function renderDetails(initialEntry = "/cases/456") {
   const router = createMemoryRouter(
@@ -63,8 +75,10 @@ beforeEach(() => {
   getCaseMock.mockReset();
   getCaseEventsMock.mockReset();
   addReportToCaseMock.mockReset();
+  listModeratorsMock.mockReset();
   getCaseMock.mockResolvedValue(makeCase());
   getCaseEventsMock.mockResolvedValue([TEST_CASE_EVENT]);
+  listModeratorsMock.mockResolvedValue([TEST_MODERATOR]);
 });
 
 const REPORT_ASSOCIATION_ERROR_CASES: Array<[string, unknown, string]> = [

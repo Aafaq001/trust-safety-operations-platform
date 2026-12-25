@@ -1,6 +1,7 @@
 import { Link, useParams } from "react-router-dom";
 import { PageHeader } from "../components/layout/PageHeader";
 import { CaseActivity } from "../features/cases/components/CaseActivity";
+import { CaseOperationsPanel } from "../features/cases/components/CaseOperationsPanel";
 import { CaseSummary } from "../features/cases/components/CaseSummary";
 import { ReportAssociationForm } from "../features/cases/components/ReportAssociationForm";
 import { useCase } from "../features/cases/hooks/useCase";
@@ -69,7 +70,14 @@ function CaseDetailsContent({ caseId }: { caseId: number }) {
   return (
     <div className="report-details">
       <CaseSummary caseItem={caseItem} />
-      <ReportAssociationForm key={caseId} caseId={caseId} />
+      <CaseOperationsPanel
+        key={`operations-${caseItem.id}`}
+        caseItem={caseItem}
+      />
+      <ReportAssociationForm
+        key={`association-${caseId}`}
+        caseId={caseId}
+      />
       <CaseActivity caseId={caseItem.id} />
     </div>
   );
