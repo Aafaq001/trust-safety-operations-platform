@@ -278,6 +278,33 @@ function findById<T extends { id: number }>(items: T[], id: number) {
   return items.find((item) => item.id === id);
 }
 
+function nextId(items: Array<{ id: number }>): number {
+  return items.reduce((max, item) => Math.max(max, item.id), 0) + 1;
+}
+
+function parseJsonObjectBody(
+  body: BodyInit | null | undefined,
+): Record<string, unknown> | null {
+  if (typeof body !== "string") {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+const SYNTHETIC_EVIDENCE_TYPES = new Set([
+  "url",
+  "text_reference",
+  "external_reference",
+]);
+
 export function createSyntheticApi(options: {
   data?: SyntheticBackendData;
   intercept?: Interceptor;
@@ -339,6 +366,37 @@ export function createSyntheticApi(options: {
         }
         return jsonResponse(data.investigationNotes[reportId] ?? []);
       }
+      if (method === "POST" && notesMatch) {
+        const reportId = Number(notesMatch[1]);
+        if (!findById(data.reports, reportId)) {
+          return jsonResponse({ detail: "Report not found." }, 404);
+        }
+        const body = parseJsonObjectBody(request.body);
+        const content = body?.content;
+        if (typeof content !== "string" || content.trim() === "") {
+          return jsonResponse(
+            {
+              detail: [
+                { loc: ["body", "content"], msg: "Field should not be blank" },
+              ],
+            },
+            422,
+          );
+        }
+        const allNotes = Object.values(data.investigationNotes).flat();
+        const created = makeInvestigationNote({
+          id: nextId(allNotes),
+          report_id: reportId,
+          moderator_id: TEST_MODERATOR.id,
+          content,
+          created_at: "2026-08-18T12:00:00Z",
+        });
+        data.investigationNotes[reportId] = [
+          ...(data.investigationNotes[reportId] ?? []),
+          created,
+        ];
+        return jsonResponse(created);
+      }
 
       const evidenceMatch = /^\/api\/v1\/reports\/([1-9]\d*)\/evidence$/.exec(
         request.path,
@@ -349,6 +407,71 @@ export function createSyntheticApi(options: {
           return jsonResponse({ detail: "Report not found." }, 404);
         }
         return jsonResponse(data.reportEvidence[reportId] ?? []);
+      }
+      if (method === "POST" && evidenceMatch) {
+        const reportId = Number(evidenceMatch[1]);
+        if (!findById(data.reports, reportId)) {
+          return jsonResponse({ detail: "Report not found." }, 404);
+        }
+        const body = parseJsonObjectBody(request.body);
+        const evidenceType = body?.evidence_type;
+        const reference = body?.reference;
+        const description = body?.description;
+        if (
+          typeof evidenceType !== "string" ||
+          !SYNTHETIC_EVIDENCE_TYPES.has(evidenceType)
+        ) {
+          return jsonResponse(
+            {
+              detail: [
+                {
+                  loc: ["body", "evidence_type"],
+                  msg: "Invalid evidence type",
+                },
+              ],
+            },
+            422,
+          );
+        }
+        if (typeof reference !== "string" || reference.trim() === "") {
+          return jsonResponse(
+            {
+              detail: [
+                { loc: ["body", "reference"], msg: "Field should not be blank" },
+              ],
+            },
+            422,
+          );
+        }
+        if (typeof description !== "string" || description.trim() === "") {
+          return jsonResponse(
+            {
+              detail: [
+                {
+                  loc: ["body", "description"],
+                  msg: "Field should not be blank",
+                },
+              ],
+            },
+            422,
+          );
+        }
+        const allEvidence = Object.values(data.reportEvidence).flat();
+        const created = makeReportEvidence({
+          id: nextId(allEvidence),
+          report_id: reportId,
+          submitted_by_moderator_id: TEST_MODERATOR.id,
+          evidence_type:
+            evidenceType as ReportEvidence["evidence_type"],
+          reference,
+          description,
+          created_at: "2026-08-18T12:00:00Z",
+        });
+        data.reportEvidence[reportId] = [
+          ...(data.reportEvidence[reportId] ?? []),
+          created,
+        ];
+        return jsonResponse(created);
       }
 
       const reportMatch = /^\/api\/v1\/reports\/([1-9]\d*)$/.exec(request.path);

@@ -515,7 +515,10 @@ describe("useCreateReportEvidence", () => {
   });
 
   it("exposes network error state and does not invalidate any query on failure", async () => {
-    const failure = new ApiNetworkError("Failed to fetch");
+    const failure = new ApiNetworkError(
+      "/api/v1/reports/101/evidence",
+      "Failed to fetch",
+    );
     createEvidenceMock.mockRejectedValueOnce(failure);
     const { result, queryClient } = renderWithQueryClient(() =>
       useCreateReportEvidence(),
