@@ -768,9 +768,10 @@ modules, using the centralized `apiClient`:
 Write services validate identifiers and request values before fetching, send
 only the fields accepted by the backend (never an actor identity field), and
 validate returned notes, evidence, associations and cases, including that
-returned case and association IDs match the requested case and report. Empty
-case descriptions are omitted rather than sent as `""`, while `null` is
-accepted; `unassignCase` sends no request body. Backend authorization and
+returned case and association IDs match the requested case and report. A blank
+or whitespace-only case description is rejected before fetching, while an
+omitted description is excluded from the request payload and explicit `null`
+is accepted; `unassignCase` sends no request body. Backend authorization and
 state-transition rules remain authoritative. These services do not add React
 mutation hooks, query invalidation or UI controls; the current pages remain
 read-only until later Sprint 8 parts.
@@ -1042,7 +1043,7 @@ report, moderation-history, investigation and case integration (23), the API
 client (24), token storage (6), the authentication provider (20),
 login/protected routing flows (36), the reports service (59), users service
 (16), moderators service (9), moderation-history service (21), investigation
-service (67), cases service (140), query keys (7), report/user hooks (20),
+service (67), cases service (141), query keys (7), report/user hooks (20),
 moderation-history and shared user/moderator hooks (15), investigation hooks
 (20), case hooks (21), the Report Queue page (12), Report Details page and
 profile cards (16), Investigation Workspace page (22), Case Management page
@@ -1050,7 +1051,7 @@ profile cards (16), Investigation Workspace page (22), Case Management page
 Moderation History page (22), Dashboard page (5), case presentation utilities
 (10), moderation action presentation and sorting (9), Dashboard metrics and
 recent-record utilities (7), authentication cache isolation (11), QueryClient
-setup (2), and the three Part 6 integration suites below (26) for 684 tests
+setup (2), and the three Part 6 integration suites below (26) for 685 tests
 total. Sprint 8 Part 1 expands the API client, report, investigation and case
 service test files with the mutation transport and service coverage.
 
@@ -1928,7 +1929,7 @@ fields, never submit actor identity, and validate response shapes and matching
 IDs; all failures propagate as the existing typed API errors. Added focused
 transport and service tests covering payloads, validation, contract failures,
 HTTP 403/404/409/422, network errors and authenticated 401 notifications. The
-frontend now has 684 Vitest tests across 32 files, with passing typecheck, lint
+frontend now has 685 Vitest tests across 32 files, with passing typecheck, lint
 and production build. No backend, query-key, QueryClient, authentication,
 React component, route, style, dependency or lockfile changes were made. No
 mutation hooks or UI write workflows were added; Part 1 awaits mentor review

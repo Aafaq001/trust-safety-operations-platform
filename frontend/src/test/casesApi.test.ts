@@ -348,21 +348,38 @@ describe("casesApi.createCase", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("omits an unspecified description and priority", async () => {
+    establishAuthenticatedSession();
+    const fetchMock = installFetchMock();
+    const created = makeCase({ id: 777, title: CASE_TITLE, description: null });
+    fetchMock.mockResolvedValueOnce(jsonResponse(created));
+
+    await expect(
+      casesApi.createCase({ title: CASE_TITLE }),
+    ).resolves.toEqual(created);
+
+    expect(JSON.parse(String(calledRequest(fetchMock).init.body))).toEqual({
+      title: CASE_TITLE,
+    });
+  });
+
   it.each(["", "   ", "\t\n"])(
-    "omits an empty description value %j and unspecified priority",
+    "rejects blank case description %j before making a request",
     async (description) => {
       establishAuthenticatedSession();
       const fetchMock = installFetchMock();
-      const created = makeCase({ id: 777, title: CASE_TITLE, description: null });
-      fetchMock.mockResolvedValueOnce(jsonResponse(created));
 
-      await expect(
-        casesApi.createCase({ title: CASE_TITLE, description }),
-      ).resolves.toEqual(created);
+      const error = await casesApi
+        .createCase({ title: CASE_TITLE, description })
+        .catch((caught: unknown) => caught);
 
-      expect(JSON.parse(String(calledRequest(fetchMock).init.body))).toEqual({
-        title: CASE_TITLE,
+      expect(error).toBeInstanceOf(ApiError);
+      expect(error).toMatchObject({
+        status: 0,
+        message: "Case description must be null or contain non-whitespace text.",
+        path: "/api/v1/cases",
       });
+      expect(fetchMock).not.toHaveBeenCalled();
     },
   );
 
@@ -413,7 +430,7 @@ describe("casesApi.createCase", () => {
     expect(error).toBeInstanceOf(ApiError);
     expect(error).toMatchObject({
       status: 0,
-      message: "Case description must be null or text.",
+      message: "Case description must be null or contain non-whitespace text.",
       path: "/api/v1/cases",
     });
     expect(fetchMock).not.toHaveBeenCalled();

@@ -26,7 +26,7 @@ const INVALID_MODERATOR_ID_MESSAGE = "Moderator ID must be a positive integer.";
 const INVALID_CASE_TITLE_MESSAGE =
   "Case title must contain non-whitespace text.";
 const INVALID_CASE_DESCRIPTION_MESSAGE =
-  "Case description must be null or text.";
+  "Case description must be null or contain non-whitespace text.";
 const INVALID_CASE_PRIORITY_MESSAGE = "Case priority is invalid.";
 const INVALID_CASE_STATUS_MESSAGE = "Case status is invalid.";
 const INVALID_CASE_LIST_MESSAGE =
@@ -102,7 +102,8 @@ function assertCaseCreateRequest(request: InvestigationCaseCreate): void {
   if (
     request.description !== undefined &&
     request.description !== null &&
-    typeof request.description !== "string"
+    (typeof request.description !== "string" ||
+      request.description.trim() === "")
   ) {
     throw new ApiError({
       status: 0,
@@ -197,11 +198,7 @@ async function createCase(
     description?: string | null;
     priority?: CasePriority;
   } = { title: request.title };
-  if (
-    request.description === null ||
-    (typeof request.description === "string" &&
-      request.description.trim() !== "")
-  ) {
+  if (request.description !== undefined) {
     payload.description = request.description;
   }
   if (request.priority !== undefined) {
