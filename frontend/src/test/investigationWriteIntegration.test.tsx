@@ -284,6 +284,8 @@ describe("Investigation write workflow integration", () => {
     );
     expect(document.body.textContent ?? "").not.toContain(rawDetail);
     expect(noteContent).toHaveValue(draft);
+    expect(noteContent).not.toHaveAttribute("aria-invalid");
+    expect(noteContent).not.toHaveAttribute("aria-describedby");
     expect(notesRegion).toHaveTextContent(
       "Initial review confirms the reported thread.",
     );

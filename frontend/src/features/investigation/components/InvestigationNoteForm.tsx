@@ -14,6 +14,7 @@ const NOTE_ERROR_MESSAGES = {
 
 export function InvestigationNoteForm({ reportId }: { reportId: number }) {
   const [content, setContent] = useState("");
+  const [contentError, setContentError] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const createNote = useCreateInvestigationNote();
@@ -24,11 +25,12 @@ export function InvestigationNoteForm({ reportId }: { reportId: number }) {
       return;
     }
 
+    setContentError(null);
     setErrorMessage(null);
     setSuccessMessage(null);
 
     if (content.trim() === "") {
-      setErrorMessage("Enter note content.");
+      setContentError("Enter note content.");
       return;
     }
 
@@ -83,12 +85,26 @@ export function InvestigationNoteForm({ reportId }: { reportId: number }) {
           rows={4}
           required
           value={content}
-          onChange={(event) => setContent(event.target.value)}
-          aria-invalid={errorMessage ? true : undefined}
+          onChange={(event) => {
+            setContent(event.target.value);
+            if (contentError) {
+              setContentError(null);
+            }
+          }}
+          aria-invalid={contentError ? true : undefined}
           aria-describedby={
-            errorMessage ? "investigation-note-error" : undefined
+            contentError ? "investigation-note-content-error" : undefined
           }
         />
+        {contentError ? (
+          <p
+            id="investigation-note-content-error"
+            className="form-field__error"
+            role="alert"
+          >
+            {contentError}
+          </p>
+        ) : null}
       </div>
 
       <button

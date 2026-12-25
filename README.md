@@ -829,8 +829,12 @@ type" select limited to the exact supported values `url`, `text_reference` and
 `external_reference` (displayed as URL, Text reference and External reference),
 plus "Reference" and "Description" fields and an "Add evidence" button. Client
 validation rejects blank or whitespace-only required fields before invoking a
-mutation, without inventing character limits. Evidence references remain plain
-text: there are no uploads, URL fetching, previews, edit or delete controls.
+mutation, without inventing character limits. Local field validation marks only
+the failing control `aria-invalid` and links that control to its own field
+message with `aria-describedby`; server and general submission errors stay in
+the form-level `role="alert"` region without marking fields invalid. Evidence
+references remain plain text: there are no uploads, URL fetching, previews,
+edit or delete controls.
 
 The focused hooks `useCreateInvestigationNote` and
 `useCreateReportEvidence` use the existing TanStack Query setup and call the

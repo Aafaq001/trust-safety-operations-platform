@@ -14,13 +14,29 @@ const EVIDENCE_ERROR_MESSAGES = {
   fallback: "The evidence reference could not be added. Please try again.",
 };
 
+interface EvidenceFieldErrors {
+  evidenceType?: string;
+  reference?: string;
+  description?: string;
+}
+
 export function ReportEvidenceForm({ reportId }: { reportId: number }) {
   const [evidenceType, setEvidenceType] = useState<EvidenceType | "">("");
   const [reference, setReference] = useState("");
   const [description, setDescription] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<EvidenceFieldErrors>({});
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const createEvidence = useCreateReportEvidence();
+
+  function clearFieldError(field: keyof EvidenceFieldErrors) {
+    setFieldErrors((current) => {
+      if (!current[field]) {
+        return current;
+      }
+      return { ...current, [field]: undefined };
+    });
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -28,19 +44,27 @@ export function ReportEvidenceForm({ reportId }: { reportId: number }) {
       return;
     }
 
+    setFieldErrors({});
     setErrorMessage(null);
     setSuccessMessage(null);
 
+    const validationErrors: EvidenceFieldErrors = {};
     if (!evidenceType) {
-      setErrorMessage("Select an evidence type.");
-      return;
+      validationErrors.evidenceType = "Select an evidence type.";
     }
     if (reference.trim() === "") {
-      setErrorMessage("Enter an evidence reference.");
-      return;
+      validationErrors.reference = "Enter an evidence reference.";
     }
     if (description.trim() === "") {
-      setErrorMessage("Enter an evidence description.");
+      validationErrors.description = "Enter an evidence description.";
+    }
+
+    if (
+      !evidenceType ||
+      reference.trim() === "" ||
+      description.trim() === ""
+    ) {
+      setFieldErrors(validationErrors);
       return;
     }
 
@@ -100,11 +124,14 @@ export function ReportEvidenceForm({ reportId }: { reportId: number }) {
           name="evidence_type"
           required
           value={evidenceType}
-          onChange={(event) =>
-            setEvidenceType(event.target.value as EvidenceType | "")
+          onChange={(event) => {
+            setEvidenceType(event.target.value as EvidenceType | "");
+            clearFieldError("evidenceType");
+          }}
+          aria-invalid={fieldErrors.evidenceType ? true : undefined}
+          aria-describedby={
+            fieldErrors.evidenceType ? "report-evidence-type-error" : undefined
           }
-          aria-invalid={errorMessage ? true : undefined}
-          aria-describedby={errorMessage ? "report-evidence-error" : undefined}
         >
           <option value="">Select evidence type</option>
           {EVIDENCE_TYPE_OPTIONS.map((option) => (
@@ -113,6 +140,15 @@ export function ReportEvidenceForm({ reportId }: { reportId: number }) {
             </option>
           ))}
         </select>
+        {fieldErrors.evidenceType ? (
+          <p
+            id="report-evidence-type-error"
+            className="form-field__error"
+            role="alert"
+          >
+            {fieldErrors.evidenceType}
+          </p>
+        ) : null}
       </div>
 
       <div className="form-field">
@@ -123,10 +159,24 @@ export function ReportEvidenceForm({ reportId }: { reportId: number }) {
           type="text"
           required
           value={reference}
-          onChange={(event) => setReference(event.target.value)}
-          aria-invalid={errorMessage ? true : undefined}
-          aria-describedby={errorMessage ? "report-evidence-error" : undefined}
+          onChange={(event) => {
+            setReference(event.target.value);
+            clearFieldError("reference");
+          }}
+          aria-invalid={fieldErrors.reference ? true : undefined}
+          aria-describedby={
+            fieldErrors.reference ? "report-evidence-reference-error" : undefined
+          }
         />
+        {fieldErrors.reference ? (
+          <p
+            id="report-evidence-reference-error"
+            className="form-field__error"
+            role="alert"
+          >
+            {fieldErrors.reference}
+          </p>
+        ) : null}
       </div>
 
       <div className="form-field">
@@ -137,10 +187,26 @@ export function ReportEvidenceForm({ reportId }: { reportId: number }) {
           rows={3}
           required
           value={description}
-          onChange={(event) => setDescription(event.target.value)}
-          aria-invalid={errorMessage ? true : undefined}
-          aria-describedby={errorMessage ? "report-evidence-error" : undefined}
+          onChange={(event) => {
+            setDescription(event.target.value);
+            clearFieldError("description");
+          }}
+          aria-invalid={fieldErrors.description ? true : undefined}
+          aria-describedby={
+            fieldErrors.description
+              ? "report-evidence-description-error"
+              : undefined
+          }
         />
+        {fieldErrors.description ? (
+          <p
+            id="report-evidence-description-error"
+            className="form-field__error"
+            role="alert"
+          >
+            {fieldErrors.description}
+          </p>
+        ) : null}
       </div>
 
       <button

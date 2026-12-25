@@ -356,6 +356,12 @@ a {
   font-size: 0.9rem;
 }
 
+.form-field__error {
+  margin: 0;
+  color: #991b1b;
+  font-size: 0.86rem;
+}
+
 .auth-alert {
   margin: 0 0 1rem;
   padding: 0.7rem 0.85rem;

@@ -773,10 +773,10 @@ describe("Investigation write workflows", () => {
   });
 
   it.each(["", "   ", "\n\t"])(
-    "rejects blank note content %j before invoking the mutation",
+    "rejects blank note content %j before invoking the mutation and marks only the note textarea invalid",
     async (content) => {
       const user = userEvent.setup();
-      const { notes } = await renderReport101Workspace();
+      const { notes, evidence } = await renderReport101Workspace();
       const noteForm = getNoteForm(notes);
       const textarea = within(noteForm).getByLabelText("Note content");
 
@@ -785,51 +785,72 @@ describe("Investigation write workflows", () => {
         within(noteForm).getByRole("button", { name: "Add note" }),
       );
 
+      const fieldError = within(noteForm).getByText("Enter note content.");
+      expect(fieldError).toHaveAttribute(
+        "id",
+        "investigation-note-content-error",
+      );
+      expect(fieldError).toHaveAttribute("role", "alert");
       expect(within(noteForm).getByRole("alert")).toHaveTextContent(
         "Enter note content.",
       );
+      expect(document.getElementById("investigation-note-error")).toBeNull();
       expect(textarea).toHaveAttribute("aria-invalid", "true");
       expect(textarea).toHaveAttribute(
         "aria-describedby",
-        "investigation-note-error",
+        "investigation-note-content-error",
       );
+
+      const evidenceForm = getEvidenceForm(evidence);
+      for (const label of ["Evidence type", "Reference", "Description"]) {
+        const control = within(evidenceForm).getByLabelText(label);
+        expect(control).not.toHaveAttribute("aria-invalid");
+        expect(control).not.toHaveAttribute("aria-describedby");
+      }
       expect(createNoteMock).not.toHaveBeenCalled();
     },
   );
 
   it.each([
-    [
-      "missing evidence type",
-      "",
-      "Channel #mod message 99",
-      "Relevant message.",
-      "Select an evidence type.",
-    ],
-    [
-      "blank reference",
-      "url",
-      "   ",
-      "Relevant message.",
-      "Enter an evidence reference.",
-    ],
-    [
-      "blank description",
-      "url",
-      "Channel #mod message 99",
-      "\n\t",
-      "Enter an evidence description.",
-    ],
+    {
+      label: "missing evidence type",
+      selectedType: "",
+      referenceValue: "Channel #mod message 99",
+      descriptionValue: "Relevant message.",
+      expectedMessage: "Select an evidence type.",
+      invalidField: "type",
+      errorId: "report-evidence-type-error",
+    },
+    {
+      label: "blank reference",
+      selectedType: "url",
+      referenceValue: "   ",
+      descriptionValue: "Relevant message.",
+      expectedMessage: "Enter an evidence reference.",
+      invalidField: "reference",
+      errorId: "report-evidence-reference-error",
+    },
+    {
+      label: "blank description",
+      selectedType: "url",
+      referenceValue: "Channel #mod message 99",
+      descriptionValue: "\n\t",
+      expectedMessage: "Enter an evidence description.",
+      invalidField: "description",
+      errorId: "report-evidence-description-error",
+    },
   ])(
-    "rejects %s before invoking the mutation",
-    async (
-      _label,
+    "rejects $label before invoking the mutation and marks only $invalidField invalid",
+    async ({
       selectedType,
       referenceValue,
       descriptionValue,
       expectedMessage,
-    ) => {
+      invalidField,
+      errorId,
+    }) => {
       const user = userEvent.setup();
-      const { evidence } = await renderReport101Workspace();
+      const { notes, evidence } = await renderReport101Workspace();
       const evidenceForm = getEvidenceForm(evidence);
       const typeSelect = within(evidenceForm).getByLabelText("Evidence type");
       const referenceInput = within(evidenceForm).getByLabelText("Reference");
@@ -849,16 +870,33 @@ describe("Investigation write workflows", () => {
         within(evidenceForm).getByRole("button", { name: "Add evidence" }),
       );
 
+      const fieldError = within(evidenceForm).getByText(expectedMessage);
+      expect(fieldError).toHaveAttribute("id", errorId);
+      expect(fieldError).toHaveAttribute("role", "alert");
       expect(within(evidenceForm).getByRole("alert")).toHaveTextContent(
         expectedMessage,
       );
-      expect(typeSelect).toHaveAttribute("aria-invalid", "true");
-      expect(referenceInput).toHaveAttribute("aria-invalid", "true");
-      expect(descriptionInput).toHaveAttribute("aria-invalid", "true");
-      expect(referenceInput).toHaveAttribute(
-        "aria-describedby",
-        "report-evidence-error",
-      );
+      expect(document.getElementById("report-evidence-error")).toBeNull();
+
+      const controls = {
+        type: typeSelect,
+        reference: referenceInput,
+        description: descriptionInput,
+      };
+      for (const [fieldName, control] of Object.entries(controls)) {
+        if (fieldName === invalidField) {
+          expect(control).toHaveAttribute("aria-invalid", "true");
+          expect(control).toHaveAttribute("aria-describedby", errorId);
+        } else {
+          expect(control).not.toHaveAttribute("aria-invalid");
+          expect(control).not.toHaveAttribute("aria-describedby");
+        }
+      }
+
+      const noteForm = getNoteForm(notes);
+      const noteContent = within(noteForm).getByLabelText("Note content");
+      expect(noteContent).not.toHaveAttribute("aria-invalid");
+      expect(noteContent).not.toHaveAttribute("aria-describedby");
       expect(createEvidenceMock).not.toHaveBeenCalled();
     },
   );
@@ -1186,7 +1224,7 @@ describe("Investigation write workflows", () => {
     async ({ error, raw, expected }) => {
       const user = userEvent.setup();
       createNoteMock.mockRejectedValueOnce(error);
-      const { notes, queryClient } = await renderReport101Workspace();
+      const { notes, evidence, queryClient } = await renderReport101Workspace();
       await within(notes).findByRole("article", {
         name: "Investigation note 701",
       });
@@ -1199,9 +1237,21 @@ describe("Investigation write workflows", () => {
       );
 
       const alert = await within(noteForm).findByRole("alert");
+      expect(alert).toHaveAttribute("id", "investigation-note-error");
       expect(alert).toHaveTextContent(expected);
       expectRawErrorTextNotVisible(raw, "raw detail");
       expect(textarea).toHaveValue(NOTE_CONTENT);
+      expect(textarea).not.toHaveAttribute("aria-invalid");
+      expect(textarea).not.toHaveAttribute("aria-describedby");
+      expect(
+        document.getElementById("investigation-note-content-error"),
+      ).toBeNull();
+      const evidenceForm = getEvidenceForm(evidence);
+      for (const label of ["Evidence type", "Reference", "Description"]) {
+        const control = within(evidenceForm).getByLabelText(label);
+        expect(control).not.toHaveAttribute("aria-invalid");
+        expect(control).not.toHaveAttribute("aria-describedby");
+      }
       expect(createNoteMock).toHaveBeenCalledTimes(1);
       expect(listNotesMock).toHaveBeenCalledTimes(1);
       expect(
@@ -1290,7 +1340,7 @@ describe("Investigation write workflows", () => {
     async ({ error, raw, expected }) => {
       const user = userEvent.setup();
       createEvidenceMock.mockRejectedValueOnce(error);
-      const { evidence, queryClient } = await renderReport101Workspace();
+      const { notes, evidence, queryClient } = await renderReport101Workspace();
       await within(evidence).findByRole("article", { name: "Evidence 801" });
       const evidenceForm = getEvidenceForm(evidence);
       const typeSelect = within(evidenceForm).getByLabelText("Evidence type");
@@ -1305,11 +1355,29 @@ describe("Investigation write workflows", () => {
       );
 
       const alert = await within(evidenceForm).findByRole("alert");
+      expect(alert).toHaveAttribute("id", "report-evidence-error");
       expect(alert).toHaveTextContent(expected);
       expectRawErrorTextNotVisible(raw, "raw detail");
       expect(typeSelect).toHaveValue("text_reference");
       expect(reference).toHaveValue(EVIDENCE_REFERENCE);
       expect(description).toHaveValue(EVIDENCE_DESCRIPTION);
+
+      const controls = { typeSelect, reference, description };
+      for (const control of Object.values(controls)) {
+        expect(control).not.toHaveAttribute("aria-invalid");
+        expect(control).not.toHaveAttribute("aria-describedby");
+      }
+      for (const id of [
+        "report-evidence-type-error",
+        "report-evidence-reference-error",
+        "report-evidence-description-error",
+      ]) {
+        expect(document.getElementById(id)).toBeNull();
+      }
+      const noteForm = getNoteForm(notes);
+      const noteContent = within(noteForm).getByLabelText("Note content");
+      expect(noteContent).not.toHaveAttribute("aria-invalid");
+      expect(noteContent).not.toHaveAttribute("aria-describedby");
       expect(createEvidenceMock).toHaveBeenCalledTimes(1);
       expect(listEvidenceMock).toHaveBeenCalledTimes(1);
       expect(
