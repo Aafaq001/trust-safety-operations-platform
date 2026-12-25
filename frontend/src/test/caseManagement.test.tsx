@@ -1,5 +1,12 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -23,10 +30,13 @@ vi.mock("../features/cases/api/casesApi", () => ({
     listCases: vi.fn(),
     getCase: vi.fn(),
     getCaseEvents: vi.fn(),
+    createCase: vi.fn(),
+    addReportToCase: vi.fn(),
   },
 }));
 
 const listCasesMock = vi.mocked(casesApi.listCases);
+const createCaseMock = vi.mocked(casesApi.createCase);
 
 function renderCases(initialEntry = "/cases") {
   const router = createMemoryRouter(
@@ -48,7 +58,66 @@ function renderCases(initialEntry = "/cases") {
 beforeEach(() => {
   listCasesMock.mockReset();
   listCasesMock.mockResolvedValue([]);
+  createCaseMock.mockReset();
 });
+
+const CREATE_CASE_ERROR_CASES: Array<[string, unknown, string]> = [
+  [
+    "forbidden",
+    new ApiError({
+      status: 403,
+      message: "raw forbidden creation detail",
+      path: "/api/v1/cases",
+    }),
+    "You are not permitted to create investigation cases.",
+  ],
+  [
+    "session expired",
+    new ApiError({
+      status: 401,
+      message: "raw expired creation detail",
+      path: "/api/v1/cases",
+    }),
+    "Your session has expired. Please sign in again.",
+  ],
+  [
+    "not found",
+    new ApiError({
+      status: 404,
+      message: "raw missing creation detail",
+      path: "/api/v1/cases",
+    }),
+    "The case or report could not be found. Refresh and try again.",
+  ],
+  [
+    "conflict",
+    new ApiError({
+      status: 409,
+      message: "raw conflict creation detail",
+      path: "/api/v1/cases",
+    }),
+    "The case could not be created because of a conflict. Refresh the case list and try again.",
+  ],
+  [
+    "validation",
+    new ApiError({
+      status: 422,
+      message: "raw validation creation detail",
+      path: "/api/v1/cases",
+    }),
+    "The case details could not be validated. Check the entered information and try again.",
+  ],
+  [
+    "network",
+    new ApiNetworkError("/api/v1/cases", "Failed to fetch creation secret"),
+    "Unable to reach the server. Check your connection and try again.",
+  ],
+  [
+    "unexpected",
+    new Error("unexpected creation secret"),
+    "The case could not be created. Please try again.",
+  ],
+];
 
 describe("CaseManagementPage", () => {
   it("shows a loading state while cases are pending", () => {
@@ -326,15 +395,26 @@ describe("CaseManagementPage", () => {
     ).toBeInTheDocument();
   });
 
-  it("exposes no assignment or status mutation controls", async () => {
+  it("exposes only create-case and refresh controls without assignment or status mutations", async () => {
     listCasesMock.mockResolvedValueOnce([makeCase({ id: 456 })]);
     renderCases();
 
     await screen.findByRole("table", { name: "Investigation cases" });
-    expect(screen.getAllByRole("button")).toHaveLength(1);
-    expect(screen.getByRole("button")).toHaveAccessibleName("Refresh cases");
-    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
-    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    const form = screen.getByRole("form", {
+      name: "Create investigation case",
+    });
+    expect(
+      within(form).getByRole("button", { name: "Create case" }),
+    ).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Refresh cases" })).toBeEnabled();
+    expect(
+      screen.queryByRole("button", {
+        name: /assign|unassign|update|delete|remove|status/i,
+      }),
+    ).not.toBeInTheDocument();
+    expect(screen.getAllByRole("form")).toHaveLength(1);
+    expect(screen.getAllByRole("combobox")).toHaveLength(1);
+    expect(screen.getAllByRole("textbox")).toHaveLength(2);
   });
 
   it("shows safe timestamp fallbacks for malformed case timestamps", async () => {
@@ -375,4 +455,226 @@ describe("CaseManagementPage", () => {
       /overflow-wrap:\s*anywhere/,
     );
   });
+
+  it("renders an accessible create-case form with labeled fields and supported priorities", async () => {
+    renderCases();
+
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Create case" }),
+    ).toBeInTheDocument();
+    const form = screen.getByRole("form", {
+      name: "Create investigation case",
+    });
+    const title = within(form).getByLabelText("Title");
+    const priority = within(form).getByLabelText("Priority");
+    const description = within(form).getByLabelText("Description (optional)");
+
+    expect(title).toBeRequired();
+    expect(title).toHaveValue("");
+    expect(priority).toBeRequired();
+    expect(priority).toHaveValue("normal");
+    expect(
+      within(priority)
+        .getAllByRole("option")
+        .map((option) => [
+          (option as HTMLOptionElement).value,
+          option.textContent,
+        ]),
+    ).toEqual([
+      ["low", "Low"],
+      ["normal", "Normal"],
+      ["high", "High"],
+      ["critical", "Critical"],
+    ]);
+    expect(description).not.toBeRequired();
+    expect(description).toHaveValue("");
+    expect(
+      within(form).getByRole("button", { name: "Create case" }),
+    ).toBeEnabled();
+  });
+
+  it.each(["", "   ", "\n\t"])(
+    "rejects blank case title %j before mutation and marks only the title invalid",
+    async (titleValue) => {
+      const user = userEvent.setup();
+      renderCases();
+
+      const form = await screen.findByRole("form", {
+        name: "Create investigation case",
+      });
+      const title = within(form).getByLabelText("Title");
+      const priority = within(form).getByLabelText("Priority");
+      const description = within(form).getByLabelText("Description (optional)");
+
+      fireEvent.change(title, { target: { value: titleValue } });
+      await user.click(
+        within(form).getByRole("button", { name: "Create case" }),
+      );
+
+      expect(createCaseMock).not.toHaveBeenCalled();
+      expect(title).toHaveAttribute("aria-invalid", "true");
+      expect(title).toHaveAttribute(
+        "aria-describedby",
+        "case-create-title-error",
+      );
+      const titleError = within(form).getByText("Enter a case title.");
+      expect(titleError).toHaveAttribute("id", "case-create-title-error");
+      expect(titleError).toHaveAttribute("role", "alert");
+      expect(within(form).getAllByRole("alert")).toEqual([titleError]);
+      expect(priority).not.toHaveAttribute("aria-invalid");
+      expect(priority).not.toHaveAttribute("aria-describedby");
+      expect(description).not.toHaveAttribute("aria-invalid");
+      expect(description).not.toHaveAttribute("aria-describedby");
+
+      fireEvent.change(title, { target: { value: "Recovered title" } });
+      expect(title).not.toHaveAttribute("aria-invalid");
+      expect(title).not.toHaveAttribute("aria-describedby");
+      expect(within(form).queryByText("Enter a case title.")).toBeNull();
+    },
+  );
+
+  it("prevents duplicate creation while pending and navigates only after success", async () => {
+    const user = userEvent.setup();
+    const pendingCreation = deferred<InvestigationCase>();
+    createCaseMock.mockReturnValueOnce(pendingCreation.promise);
+    const { router } = renderCases();
+
+    const form = await screen.findByRole("form", {
+      name: "Create investigation case",
+    });
+    const title = within(form).getByLabelText("Title");
+    const priority = within(form).getByLabelText("Priority");
+    const description = within(form).getByLabelText("Description (optional)");
+
+    fireEvent.change(title, {
+      target: { value: "Coordinated synthetic case" },
+    });
+    fireEvent.change(priority, { target: { value: "high" } });
+    fireEvent.change(description, { target: { value: "   " } });
+    await user.click(
+      within(form).getByRole("button", { name: "Create case" }),
+    );
+
+    await waitFor(() => {
+      expect(createCaseMock).toHaveBeenCalledTimes(1);
+    });
+    expect(createCaseMock).toHaveBeenCalledWith({
+      title: "Coordinated synthetic case",
+      priority: "high",
+    });
+    expect(createCaseMock.mock.calls[0][0]).not.toHaveProperty("description");
+    expect(form).toHaveAttribute("aria-busy", "true");
+    expect(
+      within(form).getByRole("button", { name: "Creating case..." }),
+    ).toBeDisabled();
+    expect(within(form).queryByRole("status")).toBeNull();
+    expect(router.state.location.pathname).toBe("/cases");
+
+    fireEvent.submit(form);
+    fireEvent.click(
+      within(form).getByRole("button", { name: "Creating case..." }),
+    );
+    expect(createCaseMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      pendingCreation.resolve(
+        makeCase({
+          id: 780,
+          title: "Coordinated synthetic case",
+          priority: "high",
+          description: null,
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/cases/780");
+    });
+    expect(
+      screen.getByRole("heading", {
+        level: 1,
+        name: "Case details destination",
+      }),
+    ).toBeInTheDocument();
+    expect(createCaseMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves a nonblank optional description in the create request", async () => {
+    const user = userEvent.setup();
+    const descriptionValue = "  Preserve surrounding description spaces  ";
+    createCaseMock.mockResolvedValueOnce(
+      makeCase({ id: 781, description: descriptionValue }),
+    );
+    const { router } = renderCases();
+
+    const form = await screen.findByRole("form", {
+      name: "Create investigation case",
+    });
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "  Case title with surrounding spaces  " },
+    });
+    fireEvent.change(within(form).getByLabelText("Priority"), {
+      target: { value: "critical" },
+    });
+    fireEvent.change(within(form).getByLabelText("Description (optional)"), {
+      target: { value: descriptionValue },
+    });
+    await user.click(
+      within(form).getByRole("button", { name: "Create case" }),
+    );
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/cases/781");
+    });
+    expect(createCaseMock).toHaveBeenCalledWith({
+      title: "  Case title with surrounding spaces  ",
+      priority: "critical",
+      description: descriptionValue,
+    });
+  });
+
+  it.each(CREATE_CASE_ERROR_CASES)(
+    "preserves inputs and shows a safe error for a %s creation failure",
+    async (_label, failure, expectedMessage) => {
+      const user = userEvent.setup();
+      createCaseMock.mockRejectedValueOnce(failure);
+      const { router } = renderCases();
+
+      const form = await screen.findByRole("form", {
+        name: "Create investigation case",
+      });
+      const title = within(form).getByLabelText("Title");
+      const priority = within(form).getByLabelText("Priority");
+      const description = within(form).getByLabelText(
+        "Description (optional)",
+      );
+
+      fireEvent.change(title, { target: { value: "Failed case title" } });
+      fireEvent.change(priority, { target: { value: "critical" } });
+      fireEvent.change(description, {
+        target: { value: "Draft description to preserve" },
+      });
+      await user.click(
+        within(form).getByRole("button", { name: "Create case" }),
+      );
+
+      const alert = await within(form).findByRole("alert");
+      expect(alert).toHaveAttribute("id", "case-create-error");
+      expect(alert).toHaveTextContent(expectedMessage);
+      expect(title).toHaveValue("Failed case title");
+      expect(priority).toHaveValue("critical");
+      expect(description).toHaveValue("Draft description to preserve");
+      for (const control of [title, priority, description]) {
+        expect(control).not.toHaveAttribute("aria-invalid");
+        expect(control).not.toHaveAttribute("aria-describedby");
+      }
+      expect(within(form).queryByText("Enter a case title.")).toBeNull();
+      expect(router.state.location.pathname).toBe("/cases");
+      expect(createCaseMock).toHaveBeenCalledTimes(1);
+      const rawDetail = failure instanceof Error ? failure.message : "";
+      if (rawDetail) {
+        expect(document.body.textContent ?? "").not.toContain(rawDetail);
+      }
+    },
+  );
 });

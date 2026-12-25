@@ -6,8 +6,10 @@ import { appRoutes } from "../app/router";
 import type { Moderator } from "../features/auth/types/auth";
 import type {
   CaseEvent,
+  CaseReport,
   InvestigationCase,
 } from "../features/cases/types/case";
+import { isCasePriority } from "../features/cases/types/case";
 import type {
   InvestigationNote,
   ReportEvidence,
@@ -15,10 +17,12 @@ import type {
 import type { ModerationAction } from "../features/moderation-history/types/moderationAction";
 import type { Report } from "../features/reports/types/report";
 import type { User } from "../features/users/types/user";
+import { isValidEntityId } from "../lib/api/identifiers";
 import { TEST_MODERATOR, jsonResponse } from "./testAuth";
 import {
   makeCase,
   makeCaseEvent,
+  makeCaseReport,
   makeInvestigationNote,
   makeModerationAction,
   makeReport,
@@ -312,6 +316,8 @@ export function createSyntheticApi(options: {
   const data = options.data ?? createSyntheticData();
   const calls: SyntheticFetchCall[] = [];
   const unexpectedRequests: string[] = [];
+  let nextCaseReportId = 951;
+  const SYNTHETIC_WRITE_TIMESTAMP = "2026-08-18T12:00:00Z";
 
   const fetchMock = vi.fn(
     async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -484,6 +490,142 @@ export function createSyntheticApi(options: {
 
       if (method === "GET" && request.path === "/api/v1/cases") {
         return jsonResponse(data.cases);
+      }
+
+      if (method === "POST" && request.path === "/api/v1/cases") {
+        const body = parseJsonObjectBody(request.body);
+        const title = body?.title;
+        if (typeof title !== "string" || title.trim() === "") {
+          return jsonResponse(
+            {
+              detail: [
+                { loc: ["body", "title"], msg: "Field should not be blank" },
+              ],
+            },
+            422,
+          );
+        }
+        const rawDescription = body?.description;
+        if (
+          rawDescription !== undefined &&
+          rawDescription !== null &&
+          (typeof rawDescription !== "string" ||
+            rawDescription.trim() === "")
+        ) {
+          return jsonResponse(
+            {
+              detail: [
+                {
+                  loc: ["body", "description"],
+                  msg: "Field should not be blank",
+                },
+              ],
+            },
+            422,
+          );
+        }
+        const description =
+          typeof rawDescription === "string" ? rawDescription : null;
+        const rawPriority = body?.priority;
+        if (rawPriority !== undefined && !isCasePriority(rawPriority)) {
+          return jsonResponse(
+            {
+              detail: [
+                { loc: ["body", "priority"], msg: "Invalid case priority" },
+              ],
+            },
+            422,
+          );
+        }
+        const priority = rawPriority ?? "normal";
+        const created = makeCase({
+          id: nextId(data.cases),
+          title,
+          description,
+          status: "open",
+          priority,
+          assigned_moderator_id: null,
+          created_by_moderator_id: TEST_MODERATOR.id,
+          created_at: SYNTHETIC_WRITE_TIMESTAMP,
+          updated_at: SYNTHETIC_WRITE_TIMESTAMP,
+        });
+        data.cases.push(created);
+        const allEvents = Object.values(data.caseEvents).flat();
+        data.caseEvents[created.id] = [
+          makeCaseEvent({
+            id: nextId(allEvents),
+            case_id: created.id,
+            moderator_id: TEST_MODERATOR.id,
+            event_type: "case_created",
+            details: {
+              title: created.title,
+              status: created.status,
+              priority: created.priority,
+            },
+            created_at: SYNTHETIC_WRITE_TIMESTAMP,
+          }),
+        ];
+        return jsonResponse(created);
+      }
+
+      const caseReportsMatch = /^\/api\/v1\/cases\/([1-9]\d*)\/reports$/.exec(
+        request.path,
+      );
+      if (method === "POST" && caseReportsMatch) {
+        const caseId = Number(caseReportsMatch[1]);
+        if (!findById(data.cases, caseId)) {
+          return jsonResponse({ detail: "Case not found." }, 404);
+        }
+        const body = parseJsonObjectBody(request.body);
+        const reportId = body?.report_id;
+        if (typeof reportId !== "number" || !isValidEntityId(reportId)) {
+          return jsonResponse(
+            {
+              detail: [
+                {
+                  loc: ["body", "report_id"],
+                  msg: "Report ID must be a positive integer",
+                },
+              ],
+            },
+            422,
+          );
+        }
+        if (!findById(data.reports, reportId)) {
+          return jsonResponse({ detail: "Report not found." }, 404);
+        }
+        const existingEvents = data.caseEvents[caseId] ?? [];
+        const alreadyAssociated = existingEvents.some(
+          (event) =>
+            event.event_type === "report_added" &&
+            event.details.report_id === reportId,
+        );
+        if (alreadyAssociated) {
+          return jsonResponse(
+            { detail: "Report is already associated with this case." },
+            409,
+          );
+        }
+        const created: CaseReport = makeCaseReport({
+          id: nextCaseReportId++,
+          case_id: caseId,
+          report_id: reportId,
+          added_by_moderator_id: TEST_MODERATOR.id,
+          added_at: SYNTHETIC_WRITE_TIMESTAMP,
+        });
+        const allEvents = Object.values(data.caseEvents).flat();
+        data.caseEvents[caseId] = [
+          ...existingEvents,
+          makeCaseEvent({
+            id: nextId(allEvents),
+            case_id: caseId,
+            moderator_id: TEST_MODERATOR.id,
+            event_type: "report_added",
+            details: { report_id: reportId },
+            created_at: SYNTHETIC_WRITE_TIMESTAMP,
+          }),
+        ];
+        return jsonResponse(created);
       }
 
       const caseEventsMatch = /^\/api\/v1\/cases\/([1-9]\d*)\/events$/.exec(

@@ -3,30 +3,85 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { casesApi } from "../features/cases/api/casesApi";
+import { useAddReportToCase } from "../features/cases/hooks/useAddReportToCase";
 import { useCase } from "../features/cases/hooks/useCase";
 import { useCaseEvents } from "../features/cases/hooks/useCaseEvents";
 import { useCases } from "../features/cases/hooks/useCases";
+import { useCreateCase } from "../features/cases/hooks/useCreateCase";
 import type {
   CaseEvent,
+  CaseReport,
+  CaseReportCreate,
   InvestigationCase,
+  InvestigationCaseCreate,
 } from "../features/cases/types/case";
-import { ApiError } from "../lib/api/apiError";
+import { ApiError, ApiNetworkError } from "../lib/api/apiError";
 import { createQueryClient } from "../lib/query/queryClient";
 import { queryKeys } from "../lib/query/queryKeys";
 import { deferred } from "./testAuth";
-import { makeCase, makeCaseEvent } from "./testFixtures";
+import {
+  makeCase,
+  makeCaseEvent,
+  makeCaseReport,
+} from "./testFixtures";
 
 vi.mock("../features/cases/api/casesApi", () => ({
   casesApi: {
     listCases: vi.fn(),
     getCase: vi.fn(),
     getCaseEvents: vi.fn(),
+    createCase: vi.fn(),
+    addReportToCase: vi.fn(),
   },
 }));
 
 const listCasesMock = vi.mocked(casesApi.listCases);
 const getCaseMock = vi.mocked(casesApi.getCase);
 const getCaseEventsMock = vi.mocked(casesApi.getCaseEvents);
+const createCaseMock = vi.mocked(casesApi.createCase);
+const addReportToCaseMock = vi.mocked(casesApi.addReportToCase);
+
+const CASE_CREATE_REQUEST: InvestigationCaseCreate = {
+  title: "Synthetic case for mutation hook coverage",
+  priority: "high",
+  description: "Synthetic case description.",
+};
+const CASE_REPORT_CREATE_REQUEST: CaseReportCreate = { report_id: 101 };
+
+function seedCaseQueries(queryClient: ReturnType<typeof createQueryClient>) {
+  queryClient.setQueryData(queryKeys.cases.list(), [makeCase({ id: 456 })]);
+  queryClient.setQueryData(queryKeys.cases.detail(456), makeCase({ id: 456 }));
+  queryClient.setQueryData(queryKeys.cases.detail(457), makeCase({ id: 457 }));
+  queryClient.setQueryData(queryKeys.cases.events(456), [
+    makeCaseEvent({ id: 1, case_id: 456 }),
+  ]);
+  queryClient.setQueryData(queryKeys.cases.events(457), [
+    makeCaseEvent({ id: 2, case_id: 457 }),
+  ]);
+  queryClient.setQueryData(queryKeys.reports.list(), []);
+}
+
+function expectOnlyCaseKeysInvalidated(
+  queryClient: ReturnType<typeof createQueryClient>,
+  invalidatedKeys: ReadonlyArray<readonly unknown[]>,
+) {
+  const keys = [
+    queryKeys.cases.list(),
+    queryKeys.cases.detail(456),
+    queryKeys.cases.detail(457),
+    queryKeys.cases.events(456),
+    queryKeys.cases.events(457),
+    queryKeys.reports.list(),
+  ];
+  for (const key of keys) {
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(
+      invalidatedKeys.some(
+        (invalidatedKey) =>
+          JSON.stringify(invalidatedKey) === JSON.stringify(key),
+      ),
+    );
+  }
+}
 
 function renderWithQueryClient<T>(callback: () => T) {
   const queryClient = createQueryClient();
@@ -40,6 +95,8 @@ beforeEach(() => {
   listCasesMock.mockReset();
   getCaseMock.mockReset();
   getCaseEventsMock.mockReset();
+  createCaseMock.mockReset();
+  addReportToCaseMock.mockReset();
 });
 
 describe("useCases", () => {
@@ -305,5 +362,275 @@ describe("useCaseEvents", () => {
     expect(other.queryClient.getQueryData(queryKeys.cases.events(457))).toEqual(
       events457,
     );
+  });
+});
+
+describe("useCreateCase", () => {
+  it("calls createCase with the exact request and exposes pending and success states", async () => {
+    const pending = deferred<InvestigationCase>();
+    createCaseMock.mockReturnValueOnce(pending.promise);
+    const { result } = renderWithQueryClient(() => useCreateCase());
+
+    act(() => {
+      result.current.mutate(CASE_CREATE_REQUEST);
+    });
+
+    await waitFor(() => {
+      expect(result.current.isPending).toBe(true);
+    });
+    expect(result.current.isSuccess).toBe(false);
+    expect(result.current.data).toBeUndefined();
+    expect(createCaseMock).toHaveBeenCalledTimes(1);
+    expect(createCaseMock).toHaveBeenCalledWith(CASE_CREATE_REQUEST);
+
+    const created = makeCase({
+      id: 700,
+      title: CASE_CREATE_REQUEST.title,
+      priority: "high",
+      description: CASE_CREATE_REQUEST.description ?? null,
+    });
+    await act(async () => {
+      pending.resolve(created);
+    });
+
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    expect(result.current.isPending).toBe(false);
+    expect(result.current.data).toEqual(created);
+  });
+
+  it("invalidates only the case list after successful creation without writing to the cache", async () => {
+    const created = makeCase({ id: 700, title: CASE_CREATE_REQUEST.title });
+    createCaseMock.mockResolvedValueOnce(created);
+    const { result, queryClient } = renderWithQueryClient(() => useCreateCase());
+    seedCaseQueries(queryClient);
+    const originalList = queryClient.getQueryData(queryKeys.cases.list());
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    act(() => {
+      result.current.mutate(CASE_CREATE_REQUEST);
+    });
+
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.cases.list(),
+      exact: true,
+    });
+    expectOnlyCaseKeysInvalidated(queryClient, [queryKeys.cases.list()]);
+    expect(queryClient.getQueryData(queryKeys.cases.list())).toEqual(
+      originalList,
+    );
+  });
+
+  it("exposes error state and does not invalidate any query on failure", async () => {
+    const failure = new ApiError({
+      status: 409,
+      message: "The case could not be created.",
+      path: "/api/v1/cases",
+    });
+    createCaseMock.mockRejectedValueOnce(failure);
+    const { result, queryClient } = renderWithQueryClient(() => useCreateCase());
+    seedCaseQueries(queryClient);
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    act(() => {
+      result.current.mutate(CASE_CREATE_REQUEST);
+    });
+
+    await waitFor(() => {
+      expect(result.current.isError).toBe(true);
+    });
+    expect(result.current.isPending).toBe(false);
+    expect(result.current.error).toBe(failure);
+    expect(result.current.data).toBeUndefined();
+    expect(invalidateSpy).not.toHaveBeenCalled();
+    expectOnlyCaseKeysInvalidated(queryClient, []);
+  });
+});
+
+describe("useAddReportToCase", () => {
+  it("calls addReportToCase with the case ID and report request and exposes pending and success states", async () => {
+    const pending = deferred<CaseReport>();
+    addReportToCaseMock.mockReturnValueOnce(pending.promise);
+    const { result } = renderWithQueryClient(() => useAddReportToCase());
+
+    act(() => {
+      result.current.mutate({
+        caseId: 456,
+        request: CASE_REPORT_CREATE_REQUEST,
+      });
+    });
+
+    await waitFor(() => {
+      expect(result.current.isPending).toBe(true);
+    });
+    expect(result.current.isSuccess).toBe(false);
+    expect(result.current.data).toBeUndefined();
+    expect(addReportToCaseMock).toHaveBeenCalledTimes(1);
+    expect(addReportToCaseMock).toHaveBeenCalledWith(
+      456,
+      CASE_REPORT_CREATE_REQUEST,
+    );
+
+    const association = makeCaseReport({
+      id: 951,
+      case_id: 456,
+      report_id: 101,
+    });
+    await act(async () => {
+      pending.resolve(association);
+    });
+
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    expect(result.current.isPending).toBe(false);
+    expect(result.current.data).toEqual(association);
+  });
+
+  it("invalidates case detail, case events, and the case list after success without fabricating events", async () => {
+    const association = makeCaseReport({
+      id: 952,
+      case_id: 457,
+      report_id: 101,
+    });
+    addReportToCaseMock.mockResolvedValueOnce(association);
+    const { result, queryClient } = renderWithQueryClient(() =>
+      useAddReportToCase(),
+    );
+    seedCaseQueries(queryClient);
+    const originalEvents = queryClient.getQueryData(
+      queryKeys.cases.events(457),
+    );
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    act(() => {
+      result.current.mutate({
+        caseId: 457,
+        request: CASE_REPORT_CREATE_REQUEST,
+      });
+    });
+
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+    });
+    expect(invalidateSpy).toHaveBeenCalledTimes(3);
+    expect(invalidateSpy).toHaveBeenNthCalledWith(1, {
+      queryKey: queryKeys.cases.detail(457),
+      exact: true,
+    });
+    expect(invalidateSpy).toHaveBeenNthCalledWith(2, {
+      queryKey: queryKeys.cases.events(457),
+      exact: true,
+    });
+    expect(invalidateSpy).toHaveBeenNthCalledWith(3, {
+      queryKey: queryKeys.cases.list(),
+      exact: true,
+    });
+    expectOnlyCaseKeysInvalidated(queryClient, [
+      queryKeys.cases.detail(457),
+      queryKeys.cases.events(457),
+      queryKeys.cases.list(),
+    ]);
+    expect(queryClient.getQueryData(queryKeys.cases.events(457))).toEqual(
+      originalEvents,
+    );
+  });
+
+  it("exposes error state and does not invalidate any query on failure", async () => {
+    const failure = new ApiNetworkError(
+      "/api/v1/cases/456/reports",
+      "Failed to fetch",
+    );
+    addReportToCaseMock.mockRejectedValueOnce(failure);
+    const { result, queryClient } = renderWithQueryClient(() =>
+      useAddReportToCase(),
+    );
+    seedCaseQueries(queryClient);
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    act(() => {
+      result.current.mutate({
+        caseId: 456,
+        request: CASE_REPORT_CREATE_REQUEST,
+      });
+    });
+
+    await waitFor(() => {
+      expect(result.current.isError).toBe(true);
+    });
+    expect(result.current.isPending).toBe(false);
+    expect(result.current.error).toBe(failure);
+    expect(result.current.data).toBeUndefined();
+    expect(invalidateSpy).not.toHaveBeenCalled();
+    expectOnlyCaseKeysInvalidated(queryClient, []);
+  });
+
+  it("keeps in-flight mutations bound to their original case ID", async () => {
+    const first = deferred<CaseReport>();
+    const second = deferred<CaseReport>();
+    addReportToCaseMock.mockImplementation((caseId) =>
+      caseId === 456 ? first.promise : second.promise,
+    );
+    const { result, queryClient } = renderWithQueryClient(() =>
+      useAddReportToCase(),
+    );
+    seedCaseQueries(queryClient);
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    act(() => {
+      result.current.mutate({ caseId: 456, request: { report_id: 101 } });
+      result.current.mutate({ caseId: 457, request: { report_id: 102 } });
+    });
+
+    await waitFor(() => {
+      expect(addReportToCaseMock).toHaveBeenCalledTimes(2);
+    });
+    expect(addReportToCaseMock).toHaveBeenNthCalledWith(1, 456, {
+      report_id: 101,
+    });
+    expect(addReportToCaseMock).toHaveBeenNthCalledWith(2, 457, {
+      report_id: 102,
+    });
+
+    await act(async () => {
+      first.resolve(makeCaseReport({ case_id: 456, report_id: 101 }));
+    });
+    await waitFor(() => {
+      expect(
+        queryClient.getQueryState(queryKeys.cases.detail(456))?.isInvalidated,
+      ).toBe(true);
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.cases.detail(456),
+      exact: true,
+    });
+    expect(invalidateSpy).not.toHaveBeenCalledWith({
+      queryKey: queryKeys.cases.detail(457),
+      exact: true,
+    });
+    expect(
+      queryClient.getQueryState(queryKeys.cases.detail(457))?.isInvalidated,
+    ).toBe(false);
+    expect(
+      queryClient.getQueryState(queryKeys.cases.events(457))?.isInvalidated,
+    ).toBe(false);
+
+    await act(async () => {
+      second.resolve(makeCaseReport({ case_id: 457, report_id: 102 }));
+    });
+    await waitFor(() => {
+      expect(
+        queryClient.getQueryState(queryKeys.cases.detail(457))?.isInvalidated,
+      ).toBe(true);
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.cases.events(457),
+      exact: true,
+    });
   });
 });

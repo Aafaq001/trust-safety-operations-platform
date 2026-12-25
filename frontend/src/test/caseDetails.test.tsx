@@ -1,29 +1,45 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { casesApi } from "../features/cases/api/casesApi";
 import type {
   CaseEvent,
+  CaseReport,
   InvestigationCase,
 } from "../features/cases/types/case";
-import { ApiError } from "../lib/api/apiError";
+import { ApiError, ApiNetworkError } from "../lib/api/apiError";
 import { createQueryClient } from "../lib/query/queryClient";
 import { CaseDetailsPage } from "../pages/CaseDetailsPage";
 import { deferred } from "./testAuth";
-import { makeCase, makeCaseEvent, TEST_CASE_EVENT } from "./testFixtures";
+import {
+  makeCase,
+  makeCaseEvent,
+  makeCaseReport,
+  TEST_CASE_EVENT,
+} from "./testFixtures";
 
 vi.mock("../features/cases/api/casesApi", () => ({
   casesApi: {
     listCases: vi.fn(),
     getCase: vi.fn(),
     getCaseEvents: vi.fn(),
+    createCase: vi.fn(),
+    addReportToCase: vi.fn(),
   },
 }));
 
 const getCaseMock = vi.mocked(casesApi.getCase);
 const getCaseEventsMock = vi.mocked(casesApi.getCaseEvents);
+const addReportToCaseMock = vi.mocked(casesApi.addReportToCase);
 
 function renderDetails(initialEntry = "/cases/456") {
   const router = createMemoryRouter(
@@ -46,9 +62,71 @@ function renderDetails(initialEntry = "/cases/456") {
 beforeEach(() => {
   getCaseMock.mockReset();
   getCaseEventsMock.mockReset();
+  addReportToCaseMock.mockReset();
   getCaseMock.mockResolvedValue(makeCase());
   getCaseEventsMock.mockResolvedValue([TEST_CASE_EVENT]);
 });
+
+const REPORT_ASSOCIATION_ERROR_CASES: Array<[string, unknown, string]> = [
+  [
+    "forbidden",
+    new ApiError({
+      status: 403,
+      message: "raw forbidden association detail",
+      path: "/api/v1/cases/456/reports",
+    }),
+    "You are not permitted to associate reports with this case.",
+  ],
+  [
+    "session expired",
+    new ApiError({
+      status: 401,
+      message: "raw expired association detail",
+      path: "/api/v1/cases/456/reports",
+    }),
+    "Your session has expired. Please sign in again.",
+  ],
+  [
+    "not found",
+    new ApiError({
+      status: 404,
+      message: "raw missing association detail",
+      path: "/api/v1/cases/456/reports",
+    }),
+    "The case or report could not be found. Refresh and try again.",
+  ],
+  [
+    "conflict",
+    new ApiError({
+      status: 409,
+      message: "raw conflict association detail",
+      path: "/api/v1/cases/456/reports",
+    }),
+    "This report is already associated with the case or conflicts with its current state. Refresh the activity and try again.",
+  ],
+  [
+    "validation",
+    new ApiError({
+      status: 422,
+      message: "raw validation association detail",
+      path: "/api/v1/cases/456/reports",
+    }),
+    "The report association could not be validated. Check the entered report ID and try again.",
+  ],
+  [
+    "network",
+    new ApiNetworkError(
+      "/api/v1/cases/456/reports",
+      "Failed to fetch association secret",
+    ),
+    "Unable to reach the server. Check your connection and try again.",
+  ],
+  [
+    "unexpected",
+    new Error("unexpected association secret"),
+    "The report could not be associated with this case. Please try again.",
+  ],
+];
 
 describe("CaseDetailsPage", () => {
   it("shows case loading before requesting case events", async () => {
@@ -677,4 +755,234 @@ describe("CaseDetailsPage", () => {
       screen.getByRole("heading", { name: "Case management destination" }),
     ).toBeInTheDocument();
   });
+
+  it("renders an accessible report-association form bound to the route case ID", async () => {
+    getCaseEventsMock.mockResolvedValueOnce([]);
+    renderDetails("/cases/456");
+
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Associate report" }),
+    ).toBeInTheDocument();
+    const form = await screen.findByRole("form", {
+      name: "Associate report with case 456",
+    });
+    expect(
+      within(form).getByText("Associating a report with case 456."),
+    ).toBeInTheDocument();
+    const reportId = within(form).getByLabelText("Report ID");
+    expect(reportId).toHaveAttribute("type", "number");
+    expect(reportId).toHaveAttribute("min", "1");
+    expect(reportId).toHaveAttribute("step", "1");
+    expect(reportId).toBeRequired();
+    expect((reportId as HTMLInputElement).value).toBe("");
+    expect(within(form).queryByLabelText(/case id/i)).toBeNull();
+    expect(
+      within(form).getByRole("button", { name: "Associate report" }),
+    ).toBeEnabled();
+  });
+
+  it.each([
+    "",
+    "   ",
+    "0",
+    "-1",
+    "-456",
+    "1.5",
+    "abc",
+    "12abc",
+    "1e3",
+    "9007199254740992",
+    "99999999999999999999",
+  ])(
+    "rejects invalid report ID %j before mutation and marks only the field invalid",
+    async (invalidValue) => {
+      const user = userEvent.setup();
+      getCaseEventsMock.mockResolvedValueOnce([]);
+      renderDetails();
+
+      const form = await screen.findByRole("form", {
+        name: "Associate report with case 456",
+      });
+      const reportId = within(form).getByLabelText("Report ID");
+
+      fireEvent.change(reportId, { target: { value: invalidValue } });
+      await user.click(
+        within(form).getByRole("button", { name: "Associate report" }),
+      );
+
+      expect(addReportToCaseMock).not.toHaveBeenCalled();
+      expect(reportId).toHaveAttribute("aria-invalid", "true");
+      expect(reportId).toHaveAttribute(
+        "aria-describedby",
+        "report-association-report-id-error",
+      );
+      const fieldError = within(form).getByRole("alert");
+      expect(fieldError).toHaveAttribute(
+        "id",
+        "report-association-report-id-error",
+      );
+      expect(fieldError).toHaveTextContent(
+        /Enter a (positive whole-number )?report ID\./,
+      );
+      expect(within(form).queryByRole("status")).toBeNull();
+
+      fireEvent.change(reportId, { target: { value: "103" } });
+      expect(reportId).not.toHaveAttribute("aria-invalid");
+      expect(reportId).not.toHaveAttribute("aria-describedby");
+      expect(within(form).queryByRole("alert")).toBeNull();
+    },
+  );
+
+  it("prevents duplicate association while pending and refreshes the event-derived report list after success", async () => {
+    const user = userEvent.setup();
+    const pendingAssociation = deferred<CaseReport>();
+    const initialEvents = [
+      makeCaseEvent({
+        id: 1,
+        case_id: 456,
+        event_type: "report_added",
+        details: { report_id: 101 },
+      }),
+    ];
+    const refreshedEvents = [
+      ...initialEvents,
+      makeCaseEvent({
+        id: 2,
+        case_id: 456,
+        event_type: "report_added",
+        details: { report_id: 103 },
+        created_at: "2026-08-18T12:00:00Z",
+      }),
+    ];
+    getCaseEventsMock.mockReset();
+    getCaseEventsMock
+      .mockResolvedValueOnce(initialEvents)
+      .mockResolvedValueOnce(refreshedEvents);
+    addReportToCaseMock.mockReturnValueOnce(pendingAssociation.promise);
+    renderDetails();
+
+    const form = await screen.findByRole("form", {
+      name: "Associate report with case 456",
+    });
+    const associated = await screen.findByRole("region", {
+      name: "Associated reports",
+    });
+    expect(
+      await within(associated).findByRole("link", { name: "View report 101" }),
+    ).toBeInTheDocument();
+    const reportId = within(form).getByLabelText("Report ID");
+    fireEvent.change(reportId, { target: { value: "103" } });
+    await user.click(
+      within(form).getByRole("button", { name: "Associate report" }),
+    );
+
+    await waitFor(() => {
+      expect(addReportToCaseMock).toHaveBeenCalledTimes(1);
+    });
+    expect(addReportToCaseMock).toHaveBeenCalledWith(456, { report_id: 103 });
+    expect(form).toHaveAttribute("aria-busy", "true");
+    expect(
+      within(form).getByRole("button", { name: "Associating report..." }),
+    ).toBeDisabled();
+    expect(within(form).queryByRole("status")).toBeNull();
+
+    fireEvent.submit(form);
+    fireEvent.click(
+      within(form).getByRole("button", { name: "Associating report..." }),
+    );
+    expect(addReportToCaseMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      pendingAssociation.resolve(
+        makeCaseReport({
+          id: 951,
+          case_id: 456,
+          report_id: 103,
+          added_at: "2026-08-18T12:00:00Z",
+        }),
+      );
+    });
+
+    expect(await within(form).findByRole("status")).toHaveTextContent(
+      "Report 103 associated with case 456.",
+    );
+    expect((reportId as HTMLInputElement).value).toBe("");
+    expect(reportId).not.toHaveAttribute("aria-invalid");
+    expect(reportId).not.toHaveAttribute("aria-describedby");
+    const refreshedAssociated = await screen.findByRole("region", {
+      name: "Associated reports",
+    });
+    expect(
+      await within(refreshedAssociated).findByRole("link", {
+        name: "View report 103",
+      }),
+    ).toHaveAttribute("href", "/reports/103");
+    expect(
+      within(refreshedAssociated).getByRole("link", {
+        name: "View report 101",
+      }),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(getCaseEventsMock).toHaveBeenCalledTimes(2);
+    });
+    expect(getCaseMock.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it.each(REPORT_ASSOCIATION_ERROR_CASES)(
+    "preserves the report ID and shows a safe error for a %s association failure",
+    async (_label, failure, expectedMessage) => {
+      const user = userEvent.setup();
+      const initialEvents = [
+        makeCaseEvent({
+          id: 1,
+          case_id: 456,
+          event_type: "report_added",
+          details: { report_id: 101 },
+        }),
+      ];
+      getCaseEventsMock.mockReset();
+      getCaseEventsMock.mockResolvedValueOnce(initialEvents);
+      addReportToCaseMock.mockRejectedValueOnce(failure);
+      renderDetails();
+
+      const form = await screen.findByRole("form", {
+        name: "Associate report with case 456",
+      });
+      const associated = await screen.findByRole("region", {
+        name: "Associated reports",
+      });
+      expect(
+        await within(associated).findByRole("link", {
+          name: "View report 101",
+        }),
+      ).toBeInTheDocument();
+      const reportId = within(form).getByLabelText("Report ID");
+      fireEvent.change(reportId, { target: { value: "103" } });
+      await user.click(
+        within(form).getByRole("button", { name: "Associate report" }),
+      );
+
+      const alert = await within(form).findByRole("alert");
+      expect(alert).toHaveAttribute("id", "report-association-error");
+      expect(alert).toHaveTextContent(expectedMessage);
+      expect((reportId as HTMLInputElement).value).toBe("103");
+      expect(reportId).not.toHaveAttribute("aria-invalid");
+      expect(reportId).not.toHaveAttribute("aria-describedby");
+      expect(within(form).queryByText(/Enter a .*report ID\./)).toBeNull();
+      expect(within(form).queryByRole("status")).toBeNull();
+      expect(addReportToCaseMock).toHaveBeenCalledTimes(1);
+      expect(getCaseMock).toHaveBeenCalledTimes(1);
+      expect(getCaseEventsMock).toHaveBeenCalledTimes(1);
+      expect(
+        within(associated).getByRole("link", { name: "View report 101" }),
+      ).toBeInTheDocument();
+      expect(
+        within(associated).queryByRole("link", { name: "View report 103" }),
+      ).toBeNull();
+      const rawDetail = failure instanceof Error ? failure.message : "";
+      if (rawDetail) {
+        expect(document.body.textContent ?? "").not.toContain(rawDetail);
+      }
+    },
+  );
 });
