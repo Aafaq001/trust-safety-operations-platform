@@ -238,6 +238,7 @@ describe("Cross-feature write workflow integration", () => {
         name: "Case Details",
       }),
     ).toBeInTheDocument();
+    await screen.findByRole("region", { name: "Case information" });
     expect(getSummaryValue("Case information", "Case ID")).toBe("458");
     expect(getSummaryValue("Case information", "Title")).toBe(caseTitle);
     expect(getSummaryValue("Case information", "Status")).toBe("Open");
@@ -502,6 +503,7 @@ describe("Cross-feature write workflow integration", () => {
         name: "Report Details",
       }),
     ).toBeInTheDocument();
+    await screen.findByRole("region", { name: "Report information" });
     expect(getSummaryValue("Report information", "Status")).toBe("Pending");
     expect(
       getSummaryValue("Report information", "Assigned moderator ID"),
