@@ -1,0 +1,16 @@
+node_modules/
+dist/
+coverage/
+.vite/
+.git/
+.env
+.env.*
+*.log
+*.tsbuildinfo
+
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
