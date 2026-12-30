@@ -64,7 +64,7 @@ In use:
 
 Planned (not implemented yet):
 
-- Docker
+- Docker Compose orchestration and production deployment
 
 ## Project Architecture
 
@@ -500,9 +500,114 @@ VITE_API_BASE_URL=http://127.0.0.1:8000
 
 `frontend/src/lib/config.ts` reads `import.meta.env.VITE_API_BASE_URL`, trims
 whitespace, removes trailing slashes and exports one centralized
-`API_BASE_URL` constant used by the API client. Every `VITE_` variable is
-exposed to browser code, so never put secrets, JWT signing keys, passwords or
-private credentials in `.env` or `.env.example`.
+`API_BASE_URL` constant used by the API client. Unset, blank or whitespace-only
+values fall back to the local development default `http://127.0.0.1:8000`.
+
+The production frontend container builds with `VITE_API_BASE_URL=/` (the
+Dockerfile default). A value of `/` selects same-origin mode: `API_BASE_URL`
+becomes an empty base and the API client resolves requests against
+`window.location.origin`, so the browser calls `/api/v1/...` on the container's
+own origin and Nginx proxies those requests to the backend. Paths and query
+strings are preserved unchanged. Local development should keep using the
+absolute `http://127.0.0.1:8000` default (or leave the variable unset), which
+matches the backend CORS allow-list and the Vite dev server on port 5173.
+
+Vite substitutes `VITE_API_BASE_URL` at build time; it is embedded in the
+compiled browser bundle and is not read from container runtime environment
+variables. Changing it requires rebuilding the bundle or image. Every `VITE_`
+variable is exposed to browser code, so never put secrets, JWT signing keys,
+passwords, database URLs or private credentials in `.env`, `.env.example`,
+build arguments or frontend environment variables.
+
+### Frontend production container
+
+`frontend/Dockerfile` builds the production SPA in a multi-stage image and
+serves only the compiled static files through Nginx:
+
+- Builder stage: pinned
+  `node:24.14.1-bookworm-slim@sha256:b506e7321f176aae77317f99d67a24b272c1f09f1d10f1761f2773447d8da26c`.
+  It copies `package.json` and `package-lock.json`, runs
+  `npm ci --no-audit --no-fund`, copies the `frontend/` context and runs
+  `npm run build` with `ARG`/`ENV VITE_API_BASE_URL=/`.
+- Runtime stage: pinned
+  `nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03`.
+  It copies only `/app/dist` to `/usr/share/nginx/html` and
+  `frontend/nginx/default.conf` to `/etc/nginx/conf.d/default.conf`. It runs as
+  non-root UID/GID `101:101` (`nginx:nginx`), listens on port `8080`, keeps the
+  image entrypoint `/docker-entrypoint.sh` and runs `nginx -g "daemon off;"`.
+- `frontend/.dockerignore` excludes local dependencies, build output, test
+  coverage, caches, Git metadata, environment files, logs and editor files from
+  the build context.
+
+Build and run from the repository root:
+
+```powershell
+docker build --pull -f frontend/Dockerfile -t trust-safety-frontend:part3 ./frontend
+docker run --rm -p 127.0.0.1:8080:8080 trust-safety-frontend:part3
+```
+
+The build context is `./frontend` so `frontend/.dockerignore` applies; the root
+`.dockerignore` excludes `frontend/` for the backend image and is unchanged.
+The standalone container serves the SPA at `http://127.0.0.1:8080`. To use the
+`/api/` proxy, attach a backend container reachable as `backend:8000` on the
+same user-defined Docker network (for example with the network alias
+`backend`). Nginx uses `resolver 127.0.0.11` with a variable upstream so the
+`backend` hostname is resolved per request: static serving starts even when no
+backend exists, and `/api/` fails until a backend is reachable.
+
+Nginx behavior in `frontend/nginx/default.conf`:
+
+- `location /api/` proxies to `http://backend:8000$request_uri`, preserving the
+  original path and query string, and forwards `Host`, `X-Real-IP`,
+  `X-Forwarded-For` and `X-Forwarded-Proto`. `/health` is not proxied; it falls
+  through to the SPA fallback like any other non-API route.
+- `location /assets/` serves built assets with
+  `Cache-Control: public, max-age=31536000, immutable`; a missing asset returns
+  Nginx's own 404 response rather than `index.html`.
+- `location /` uses `try_files $uri $uri/ /index.html`, so direct browser
+  navigation to `/login`, `/reports`, `/reports/101`, `/investigations`,
+  `/cases`, `/cases/458`, `/moderation` and unknown client-side routes returns
+  the SPA shell for React Router.
+
+Verification completed for this part:
+
+- Frontend quality gates from `frontend/`: `npm ci`, `npm run test` (897 tests
+  in 42 files passed), `npm run typecheck`, `npm run lint` and `npm run build`
+  all passed.
+- The built image is `trust-safety-frontend:part3` with image ID
+  `sha256:14bf104a98f63af6036d9281198f1244557cf6870558a2b5e38e6701de599a8e`,
+  11 layers and reported size 90.8 MB disk / 25.7 MB content. Its configuration
+  has `User=101:101`, `ExposedPorts=8080/tcp`, `WorkingDir=/`,
+  `Entrypoint=["/docker-entrypoint.sh"]`, `Cmd=["nginx", "-g", "daemon off;"]`.
+  A running container reported `uid=101(nginx) gid=101(nginx) groups=101(nginx)`.
+- Runtime contents are the compiled `index.html`, `assets/index-DdU1IhX5.js`,
+  `assets/index-qSxeSpwa.css`, the base image's `50x.html` and the custom Nginx
+  configuration. No `node`, `npm`, `npx`, `yarn`, `pnpm`, `git`, Python,
+  compilers, `node_modules`, frontend tests, `.git`, `.env*`, Vite caches or
+  `*.map` source maps were present. The installed `default.conf` SHA-256 matched
+  `frontend/nginx/default.conf`.
+- Static checks passed for `/`, `/index.html` and the SPA routes above (HTTP 200
+  React shell), built CSS/JS (HTTP 200 with the immutable cache header) and
+  `/assets/missing-part3.js` (HTTP 404). `/health` returned the SPA HTML, not a
+  backend response. `nginx -t` succeeded.
+- With the Part 2 backend image running on a temporary user-defined network with
+  alias `backend` and a dummy runtime configuration, `/api/v1/reports`,
+  `/api/v1/reports?status=open&limit=1` and `/api/v1/moderators` were proxied to
+  FastAPI and returned the expected unauthenticated HTTP 401 JSON response
+  (`{"detail":"Not authenticated"}`, `www-authenticate: Bearer`); backend logs
+  showed the forwarded requests and preserved query string, and Nginx logs
+  contained only expected 200/401/404 access entries with no configuration or
+  upstream errors. The entrypoint emits one informational line because the
+  custom read-only `default.conf` is not the packaged template; this is benign.
+- Temporary verification containers and network were removed. The locally built
+  image was retained.
+
+Known limitations for this part: no Docker Compose stack, PostgreSQL container,
+migration service, backend image changes, CORS configuration, backend `/ready`
+endpoint, runtime frontend secrets or public deployment are included. The
+frontend container is a static SPA server; without a backend reachable as
+`backend:8000` on the same user-defined network, `/api/` requests cannot
+complete, and authentication remains required (401 without a valid token).
 
 ### Routes and application shell
 
@@ -1664,9 +1769,11 @@ npm run dev
 Open `http://127.0.0.1:5173` and sign in with a locally provisioned moderator.
 The only frontend environment variable is optional `VITE_API_BASE_URL` in
 `frontend/.env`, which defaults to `http://127.0.0.1:8000`; copy
-`frontend/.env.example` only when overriding it. Every `VITE_` variable is
-exposed to browser code, so never put secrets, JWT signing keys, passwords,
-database URLs or private credentials in frontend environment files. Run
+`frontend/.env.example` only when overriding it. In the production container
+build, `VITE_API_BASE_URL=/` selects same-origin `/api/...` requests behind
+Nginx. Vite embeds this value at build time. Every `VITE_` variable is exposed
+to browser code, so never put secrets, JWT signing keys, passwords, database
+URLs or private credentials in frontend environment files. Run
 `npm test`, `npm run typecheck`, `npm run lint` and `npm run build` from
 `frontend/`; the command table is above.
 
@@ -2493,6 +2600,29 @@ report association forms, Part 4 case operational controls, and Part 5
 moderation decision workflow were added later and are not shown.
 
 ## Project Status
+
+Sprint 9, Part 3 (Frontend Production Image and Nginx Serving): starting from
+commit `3159e16ba6f1e7b580066205e0b949585cb24cb1`, added same-origin API
+configuration (`VITE_API_BASE_URL=/` maps to an empty base and
+`window.location.origin` in the API client while preserving the local
+`http://127.0.0.1:8000` default and existing path/query validation), config and
+API-client tests for same-origin mode, a multi-stage production frontend
+container with pinned Node 24.14.1 and non-root Nginx 1.30.6 Alpine base images,
+a `frontend/.dockerignore`, and an Nginx config serving port 8080 with SPA
+fallback, immutable `/assets/` caching, missing-asset 404 and `/api/` proxy to
+`backend:8000` with original URI and forwarding headers. Documented the image
+architecture, local-versus-production API base distinction, build/run commands,
+Vite build-time environment behavior, browser-visible `VITE_` warning,
+verification results and limitations in the root README. The frontend now has
+897 Vitest tests across 42 files, with passing `npm ci`, `npm run test`,
+`npm run typecheck`, `npm run lint` and `npm run build`. Docker verification
+passed for static routes, asset caching/404, runtime contents, non-root identity,
+image config/history secret scan, and proxy behavior with the Part 2 backend on
+a temporary user-defined network; temporary containers and network were removed
+and the image `trust-safety-frontend:part3` was retained locally. No root
+`.dockerignore`, `requirements.lock`, backend, migration, dependency, CORS or
+Compose changes were made. Part 3 is implemented and locally verified, awaits
+mentor review and formal sign-off; no Part 4 work has begun.
 
 Sprint 8, Part 5 (Moderation Decision Workflow): added `useModerateReport` over
 the existing `reportsApi.moderateReport` service with `{ reportId, request }`
