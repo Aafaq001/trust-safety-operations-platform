@@ -1,15 +1,25 @@
 """Tests for secure moderator credential provisioning."""
 
 import io
+import os
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest import mock
 
 from pwdlib import PasswordHash
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from repository_support import RepositoryTestCase, moderator
 
 from trust_safety import provisioning
+from trust_safety.db.config import DATABASE_URL_ENV
+from trust_safety.db.database import (
+    DEFAULT_DATABASE_URL,
+    create_tables,
+    make_engine,
+    make_session_factory,
+)
 from trust_safety.db.models import ModeratorCredential
 from trust_safety.provisioning import (
     CredentialProvisioningError,
@@ -20,6 +30,9 @@ from trust_safety.repositories.moderator_repository import create_moderator
 
 DEV_PASSWORD = "correct horse battery staple"
 VERIFIER = PasswordHash.recommended()
+POSTGRES_URL = (
+    "postgresql+psycopg://ts_user:topsecret@127.0.0.1:1/trust_safety"
+)
 
 
 class ProvisioningTestCase(RepositoryTestCase):
@@ -216,8 +229,6 @@ class ProvisioningCliTests(ProvisioningTestCase):
         self.assertEqual(len(self.stored_credentials(fresh)), 1)
 
     def test_cli_reports_a_database_integrity_conflict_cleanly(self):
-        from sqlalchemy.exc import IntegrityError
-
         stdout, stderr = io.StringIO(), io.StringIO()
         conflict = IntegrityError(
             "INSERT INTO moderator_credentials",
@@ -245,3 +256,330 @@ class ProvisioningCliTests(ProvisioningTestCase):
         self.assertNotIn("Traceback", stderr.getvalue())
         self.assertNotIn(DEV_PASSWORD, stdout.getvalue() + stderr.getvalue())
         self.assertEqual(self.stored_credentials(), [])
+
+
+class ProvisioningDatabaseSelectionTests(ProvisioningTestCase):
+    def test_cli_uses_explicit_sqlite_url_from_environment(self):
+        sqlite_url = (
+            f"sqlite:///{(Path(self.tmp.name) / 'provisioning_cli.db').as_posix()}"
+        )
+        setup_engine = make_engine(sqlite_url)
+        self.addCleanup(setup_engine.dispose)
+        create_tables(setup_engine)
+        with make_session_factory(setup_engine)() as setup_session:
+            create_moderator(setup_session, moderator(2001, "mod_sarah"))
+            setup_session.commit()
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {DATABASE_URL_ENV: sqlite_url}),
+            mock.patch.object(
+                provisioning, "make_engine", wraps=make_engine
+            ) as engine_mock,
+            mock.patch.object(
+                provisioning.getpass,
+                "getpass",
+                side_effect=[DEV_PASSWORD, DEV_PASSWORD],
+            ),
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            exit_code = provisioning.main(["2001"])
+
+        self.assertEqual(exit_code, 0)
+        engine_mock.assert_called_once_with(sqlite_url)
+        self.assertIn(
+            "Credential created for moderator 2001.", stdout.getvalue()
+        )
+        self.assertEqual(stderr.getvalue(), "")
+        output = stdout.getvalue() + stderr.getvalue()
+        self.assertNotIn(DEV_PASSWORD, output)
+        self.assertNotIn(sqlite_url, output)
+
+        verify_engine = make_engine(sqlite_url)
+        self.addCleanup(verify_engine.dispose)
+        with make_session_factory(verify_engine)() as verify_session:
+            stored = credential_repository.get_credential_by_moderator_id(
+                verify_session, 2001
+            )
+        self.assertIsNotNone(stored)
+        self.assertTrue(VERIFIER.verify(DEV_PASSWORD, stored.password_hash))
+
+    def test_cli_uses_explicit_postgresql_url_from_environment(self):
+        fake_engine = mock.Mock()
+        fake_session = mock.Mock()
+        fake_factory = mock.Mock(return_value=fake_session)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {DATABASE_URL_ENV: POSTGRES_URL}),
+            mock.patch.object(
+                provisioning, "make_engine", return_value=fake_engine
+            ) as engine_mock,
+            mock.patch.object(
+                provisioning,
+                "make_session_factory",
+                return_value=fake_factory,
+            ) as factory_mock,
+            mock.patch.object(
+                provisioning, "validate_provisionable_moderator"
+            ) as validate_mock,
+            mock.patch.object(
+                provisioning, "provision_credential"
+            ) as provision_mock,
+            mock.patch.object(
+                provisioning.getpass,
+                "getpass",
+                side_effect=[DEV_PASSWORD, DEV_PASSWORD],
+            ) as prompt_mock,
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            exit_code = provisioning.main(["2001"])
+
+        self.assertEqual(exit_code, 0)
+        engine_mock.assert_called_once_with(POSTGRES_URL)
+        factory_mock.assert_called_once_with(fake_engine)
+        validate_mock.assert_called_once_with(fake_session, 2001)
+        provision_mock.assert_called_once_with(
+            fake_session, 2001, DEV_PASSWORD
+        )
+        self.assertEqual(prompt_mock.call_count, 2)
+        fake_session.commit.assert_called_once()
+        fake_session.close.assert_called_once()
+        fake_engine.dispose.assert_called_once()
+        self.assertIn(
+            "Credential created for moderator 2001.", stdout.getvalue()
+        )
+        self.assertEqual(stderr.getvalue(), "")
+        output = stdout.getvalue() + stderr.getvalue()
+        self.assertNotIn(DEV_PASSWORD, output)
+        self.assertNotIn("topsecret", output)
+        self.assertNotIn(POSTGRES_URL, output)
+
+    def test_cli_uses_default_url_when_environment_variable_is_unset(self):
+        fake_engine = mock.Mock()
+        fake_session = mock.Mock()
+        fake_factory = mock.Mock(return_value=fake_session)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(DATABASE_URL_ENV, None)
+            with (
+                mock.patch.object(
+                    provisioning, "make_engine", return_value=fake_engine
+                ) as engine_mock,
+                mock.patch.object(
+                    provisioning,
+                    "make_session_factory",
+                    return_value=fake_factory,
+                ),
+                mock.patch.object(
+                    provisioning, "validate_provisionable_moderator"
+                ),
+                mock.patch.object(provisioning, "provision_credential"),
+                mock.patch.object(
+                    provisioning.getpass,
+                    "getpass",
+                    side_effect=[DEV_PASSWORD, DEV_PASSWORD],
+                ),
+                redirect_stdout(stdout),
+                redirect_stderr(stderr),
+            ):
+                exit_code = provisioning.main(["2001"])
+
+        self.assertEqual(exit_code, 0)
+        engine_mock.assert_called_once_with(DEFAULT_DATABASE_URL)
+        self.assertTrue(DEFAULT_DATABASE_URL.startswith("sqlite:///"))
+        fake_engine.dispose.assert_called_once()
+
+    def test_invalid_environment_url_fails_without_creating_an_engine(self):
+        cases = (
+            ("", DATABASE_URL_ENV),
+            ("   \t\n", DATABASE_URL_ENV),
+            (
+                "postgresql://ts_user:topsecret@localhost:5432/trust_safety",
+                "postgresql+psycopg://",
+            ),
+            (
+                "mysql+pymysql://ts_user:topsecret@localhost/trust_safety",
+                DATABASE_URL_ENV,
+            ),
+        )
+        for value, expected_fragment in cases:
+            with self.subTest(value=repr(value)):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with (
+                    mock.patch.dict(
+                        os.environ, {DATABASE_URL_ENV: value}
+                    ),
+                    mock.patch.object(provisioning, "make_engine") as engine_mock,
+                    mock.patch.object(
+                        provisioning, "make_session_factory"
+                    ) as factory_mock,
+                    mock.patch.object(
+                        provisioning.getpass, "getpass"
+                    ) as prompt_mock,
+                    redirect_stdout(stdout),
+                    redirect_stderr(stderr),
+                ):
+                    exit_code = provisioning.main(["2001"])
+
+                self.assertEqual(exit_code, 1)
+                engine_mock.assert_not_called()
+                factory_mock.assert_not_called()
+                prompt_mock.assert_not_called()
+                output = stdout.getvalue() + stderr.getvalue()
+                self.assertIn(expected_fragment, stderr.getvalue())
+                self.assertNotIn("topsecret", output)
+                self.assertNotIn("Traceback", output)
+                if value.strip():
+                    self.assertNotIn(value, output)
+
+    def test_engine_is_disposed_when_validation_fails(self):
+        fake_engine = mock.Mock()
+        fake_session = mock.Mock()
+        fake_factory = mock.Mock(return_value=fake_session)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {DATABASE_URL_ENV: POSTGRES_URL}),
+            mock.patch.object(
+                provisioning, "make_engine", return_value=fake_engine
+            ) as engine_mock,
+            mock.patch.object(
+                provisioning,
+                "make_session_factory",
+                return_value=fake_factory,
+            ),
+            mock.patch.object(
+                provisioning,
+                "validate_provisionable_moderator",
+                side_effect=CredentialProvisioningError(
+                    "Moderator 2001 already has a credential."
+                ),
+            ),
+            mock.patch.object(provisioning.getpass, "getpass") as prompt_mock,
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            exit_code = provisioning.main(["2001"])
+
+        self.assertEqual(exit_code, 1)
+        engine_mock.assert_called_once_with(POSTGRES_URL)
+        prompt_mock.assert_not_called()
+        fake_session.rollback.assert_called_once()
+        fake_session.commit.assert_not_called()
+        fake_session.close.assert_called_once()
+        fake_engine.dispose.assert_called_once()
+        self.assertIn(
+            "already has a credential", stderr.getvalue()
+        )
+        output = stdout.getvalue() + stderr.getvalue()
+        self.assertNotIn("topsecret", output)
+        self.assertNotIn(POSTGRES_URL, output)
+
+    def test_engine_is_disposed_when_session_factory_creation_fails(self):
+        fake_engine = mock.Mock()
+        stdout, stderr = io.StringIO(), io.StringIO()
+        failure = RuntimeError(f"cannot create session factory for {POSTGRES_URL}")
+        with (
+            mock.patch.dict(os.environ, {DATABASE_URL_ENV: POSTGRES_URL}),
+            mock.patch.object(
+                provisioning, "make_engine", return_value=fake_engine
+            ) as engine_mock,
+            mock.patch.object(
+                provisioning,
+                "make_session_factory",
+                side_effect=failure,
+            ) as factory_mock,
+            mock.patch.object(provisioning.getpass, "getpass") as prompt_mock,
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            exit_code = provisioning.main(["2001"])
+
+        self.assertEqual(exit_code, 1)
+        engine_mock.assert_called_once_with(POSTGRES_URL)
+        factory_mock.assert_called_once_with(fake_engine)
+        prompt_mock.assert_not_called()
+        fake_engine.dispose.assert_called_once()
+        output = stdout.getvalue() + stderr.getvalue()
+        self.assertIn(
+            "Unable to initialize the configured database.",
+            stderr.getvalue(),
+        )
+        self.assertNotIn("topsecret", output)
+        self.assertNotIn(POSTGRES_URL, output)
+        self.assertNotIn("Traceback", output)
+
+    def test_engine_initialization_failure_does_not_expose_credentials(self):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        failure = RuntimeError(f"cannot create engine for {POSTGRES_URL}")
+        with (
+            mock.patch.dict(os.environ, {DATABASE_URL_ENV: POSTGRES_URL}),
+            mock.patch.object(
+                provisioning, "make_engine", side_effect=failure
+            ) as engine_mock,
+            mock.patch.object(
+                provisioning, "make_session_factory"
+            ) as factory_mock,
+            mock.patch.object(provisioning.getpass, "getpass") as prompt_mock,
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            exit_code = provisioning.main(["2001"])
+
+        self.assertEqual(exit_code, 1)
+        engine_mock.assert_called_once_with(POSTGRES_URL)
+        factory_mock.assert_not_called()
+        prompt_mock.assert_not_called()
+        output = stdout.getvalue() + stderr.getvalue()
+        self.assertIn(
+            "Unable to initialize the configured database.",
+            stderr.getvalue(),
+        )
+        self.assertNotIn("topsecret", output)
+        self.assertNotIn(POSTGRES_URL, output)
+        self.assertNotIn("Traceback", output)
+
+    def test_database_operation_failure_is_sanitized_and_rolled_back(self):
+        fake_engine = mock.Mock()
+        fake_session = mock.Mock()
+        fake_factory = mock.Mock(return_value=fake_session)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        failure = OperationalError(
+            "SELECT 1",
+            {},
+            RuntimeError(f"connection failed for {POSTGRES_URL}"),
+        )
+        with (
+            mock.patch.dict(os.environ, {DATABASE_URL_ENV: POSTGRES_URL}),
+            mock.patch.object(
+                provisioning, "make_engine", return_value=fake_engine
+            ) as engine_mock,
+            mock.patch.object(
+                provisioning,
+                "make_session_factory",
+                return_value=fake_factory,
+            ),
+            mock.patch.object(
+                provisioning,
+                "validate_provisionable_moderator",
+                side_effect=failure,
+            ),
+            mock.patch.object(provisioning.getpass, "getpass") as prompt_mock,
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            exit_code = provisioning.main(["2001"])
+
+        self.assertEqual(exit_code, 1)
+        engine_mock.assert_called_once_with(POSTGRES_URL)
+        prompt_mock.assert_not_called()
+        fake_session.rollback.assert_called_once()
+        fake_session.commit.assert_not_called()
+        fake_session.close.assert_called_once()
+        fake_engine.dispose.assert_called_once()
+        output = stdout.getvalue() + stderr.getvalue()
+        self.assertIn("Database operation failed", stderr.getvalue())
+        self.assertNotIn("topsecret", output)
+        self.assertNotIn(POSTGRES_URL, output)
+        self.assertNotIn("Traceback", output)
