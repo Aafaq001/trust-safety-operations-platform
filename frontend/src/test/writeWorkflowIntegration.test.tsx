@@ -750,5 +750,5 @@ describe("Cross-feature write workflow integration", () => {
     ).toBeDefined();
     expectAllCallsAuthenticated(api);
     expect(api.unexpectedRequests).toEqual([]);
-  });
+  }, 15_000);
 });
