@@ -436,8 +436,13 @@ verification; release screenshots captured from the running application with
 synthetic data; and this release-readiness documentation. Sprint 8 Part 5 adds
 the moderation decision workflow to Report Details using the existing
 transactional moderation endpoint and Part 1 write service, with in-page
-confirmation and success-only query invalidation. No backend code or dependency
-changed in the Sprint 7 Parts 1–6 or Sprint 8 Part 5 frontend work.
+confirmation and success-only query invalidation. Sprint 8 Part 6 adds
+cross-feature write-workflow integration, failure-isolation and authentication
+lifecycle suites, keyboard and responsive verification against the running
+application, pending-state live-region announcements found during those checks,
+and final Sprint 8 release-readiness documentation. No backend code, existing
+API contracts, dependencies, authentication mechanisms or lockfiles changed in
+the Sprint 7 Parts 1–6 or Sprint 8 frontend work.
 
 ### Frontend stack
 
@@ -1366,7 +1371,7 @@ wildcard origin and no allow-credentials header.
 Frontend tests live in `frontend/src/test/` and run with Vitest, jsdom and
 Testing Library using mocked `fetch`, jsdom `sessionStorage` and
 `createMemoryRouter` with the real application routes and providers; they do
-not require the Python backend. Thirty-nine test files cover environment
+not require the Python backend. Forty-two test files cover environment
 configuration (3 tests), routing and shell behavior including Dashboard,
 report, moderation-history, investigation and case integration (23), the API
 client (24), token storage (6), the authentication provider (20),
@@ -1381,12 +1386,13 @@ Details page (38, including report-association workflow), case operations
 component suite (45), Moderation History page (22), Dashboard page (5), case
 presentation utilities (10), moderation action presentation and sorting (9),
 Dashboard metrics and recent-record utilities (7), authentication cache
-isolation (11), QueryClient setup (2), the three Part 6 integration suites
-below (26), the Sprint 8 Part 2 write-workflow integration suite (3), the
-Sprint 8 Part 3 case-write integration suite (6), the Sprint 8 Part 4
+isolation (11), QueryClient setup (2), the three Sprint 7 Part 6 integration
+suites below (26), the Sprint 8 Part 2 write-workflow integration suite (3),
+the Sprint 8 Part 3 case-write integration suite (6), the Sprint 8 Part 4
 case-operations integration suite (9), the Sprint 8 Part 5 moderation mutation
-hook suite (4), moderation decision form suite (19) and moderation workflow
-integration suite (15) for 876 tests total. Sprint 8 Part 1
+hook suite (4), moderation decision form suite (19), moderation workflow
+integration suite (15), and the three Sprint 8 Part 6 write-workflow
+integration suites (11) for 887 tests total. Sprint 8 Part 1
 expanded the API client, report, investigation and case service test files with
 the mutation transport and service coverage; Part 2 expanded investigation hook
 coverage, the Investigation Workspace component suite (including 28
@@ -1398,7 +1404,9 @@ unassignment, status and priority mutations), added the case operations
 component suite (45 tests) and added the case-operations integration suite (9
 tests); Part 5 expanded report hook coverage with moderation mutation tests (4)
 and added the moderation decision form (19 tests) and moderation workflow
-integration (15 tests) suites.
+integration (15 tests) suites; Part 6 added the three write-workflow suites
+below and pending-state status assertions in the existing investigation and
+case component suites.
 
 Sprint 7 Part 6 adds three application integration suites that share
 `frontend/src/test/applicationHarness.tsx`: `applicationIntegration.test.tsx`
@@ -1468,6 +1476,152 @@ modeling actor resolution from the authenticated test moderator, active-moderato
 authorization, report existence, pending-and-unassigned eligibility, four
 decisions, non-blank reasons, atomic assignment/status/action append and
 deterministic action IDs; no production or external service is used.
+
+Sprint 8 Part 6 adds `writeWorkflowIntegration.test.tsx` (1 long cross-feature
+workflow test), `writeWorkflowRecovery.test.tsx` (8 failure-isolation and
+recovery tests) and `writeWorkflowAuthIntegration.test.tsx` (2 authentication
+and cache-isolation tests), all through real application routes, providers,
+authentication and the production singleton `QueryClient` against the shared
+synthetic harness. The integrated test uses explicit waits for loaded case and
+report summaries and a 15-second timeout under full-suite load.
+
+### Final integration and release readiness (Sprint 8 Part 6)
+
+Sprint 8 Part 6 verifies the Sprint 8 frontend write workflows working
+together through the real application. It is an integration and
+release-readiness milestone: no backend route, service, schema, model,
+migration or business rule changed; no frontend product feature, dependency,
+lockfile, authentication mechanism, optimistic update, manual cache write or
+API contract was added or changed. **Sprint 8 completes the approved frontend
+write workflows within current backend capabilities.**
+
+**Supported write workflows.** A signed-in moderator can add investigation
+notes and evidence references for a selected report, create a case, associate
+an existing report with a case, assign or unassign a case, change a case's
+status (with in-page close confirmation) and priority, and record a moderation
+decision on Report Details. Moderation records an audit action and changes
+report workflow status (`resolved` or `dismissed`); it does not suspend or ban
+the user account, change account status/counters/flags or reinstate an
+account. Backend permissions, status-transition rules, moderation eligibility,
+concurrent conflicts and validation remain authoritative.
+
+**Cross-feature integration coverage.** `writeWorkflowIntegration.test.tsx`
+renders the real application routes, authentication lifecycle, providers and
+singleton `QueryClient` against the synthetic API and completes all workflows
+without reloading the document:
+
+- Investigation: adds a note and an evidence reference for report 101 through
+  the Investigation Workspace forms, with only the affected lists refreshed
+  after server confirmation and the report/user data left unchanged.
+- Case creation and association: creates case 458 from `/cases`, navigates to
+  `/cases/458`, associates report 101, refreshes case detail/activity queries
+  and shows the event-derived associated report link and report-added event.
+- Case operational controls: assigns case 458, updates its priority, moves it
+  through Investigating, Pending review and Resolved, then closes it through
+  the in-page confirmation, refreshing summary, activity and list state from
+  the server and recording ordered events 912–919.
+- Moderation: records a warning decision for report 101 through in-page
+  confirmation, updates report details to Resolved with moderator 2001, shows
+  the new action in Moderation History, and updates the pending and resolved
+  Report Queue filters.
+- Cross-feature independence: moderation changes leave the case, case events,
+  user records, report notes/evidence and other users' moderation history
+  unchanged; case associations and operations leave report 101, users and
+  moderation state unchanged until the moderation workflow runs.
+
+**Error recovery and cache invalidation.** `writeWorkflowRecovery.test.tsx`
+covers rejected note and evidence writes, case-creation conflict, association
+conflict, assignment rejection, status rejection, priority rejection and
+moderation `409`. Every failure shows a fixed safe message in an accessible
+alert without raw server detail, preserves the draft and usable fields, avoids
+server-error `aria-invalid` marking, leaves cached and synthetic server data
+and event history unchanged, invalidates no query and recovers on retry
+without a full reload. Across the Sprint 8 write workflows, query
+invalidation and UI refresh happen only after server-confirmed success; there
+are no optimistic updates or manual cache mutations.
+
+**Authentication and cache isolation.** `writeWorkflowAuthIntegration.test.tsx`
+verifies that integrated writes send the bearer token from the existing auth
+lifecycle, that a `401` response clears the token and cached data and redirects
+to `/login`, and that a late `401` from a stale in-flight write cannot clear or
+corrupt a newer authenticated session. No authentication mechanism changed and
+no token is stored in React state or logged.
+
+**Manual keyboard, browser and responsive checks (2026-12-31).** The real
+local stack (FastAPI, Vite and a disposable SQLite database seeded with
+synthetic data, signed in as a locally provisioned synthetic moderator) was
+exercised in installed Google Chrome (headless) driven through the Chrome
+DevTools Protocol. Actual keyboard input, clicks, requests and rendered DOM
+were checked; requests were temporarily held or aborted at the browser network
+layer only to observe pending states and duplicate-prevention behavior.
+
+- Keyboard: every write-form field has an associated label; blank submissions
+  produce field-level `role="alert"` errors with `aria-invalid="true"` and
+  `aria-describedby`, while focus stays on the submit control and other fields
+  remain enabled; corrected fields clear their errors. Enter/Space activate
+  review, confirm, cancel, update, associate, assign, unassign and create
+  controls. Confirmation panels render accurate content and warnings and remain
+  keyboard operable. Pending states disable submission/confirmation controls,
+  set `aria-busy="true"` and announce a polite status message; repeated
+  Enter/Space or form-submit attempts while pending produced one request.
+  Successes are announced through `role="status"` regions, and actual successful
+  writes were completed for moderation (reports 5001 and 5015), investigation
+  note/evidence (report 5009) and case creation, association, assignment,
+  unassignment, priority and status/close controls (case 1, events 1–11).
+- Pending-state correction: keyboard verification found that pending messages
+  in seven write forms (investigation note, evidence, case creation,
+  assignment/unassignment, priority, status/close and report association) were
+  shown only visually and not announced through a live status region. They now
+  render `role="status" aria-live="polite"` messages (`Adding note...`,
+  `Adding evidence...`, `Creating case...`, `Assigning case...`,
+  `Unassigning case...`, `Updating priority...`, `Updating status...`,
+  `Closing case...` and `Associating report...`), with assertions added to the
+  existing component suites; moderation already had a pending status region.
+  Observed focus behavior: after a validation failure focus stays on the
+  submit button; opening or canceling the moderation/case-close confirmation
+  moves active focus to the document body, and the next Tab reaches the Back
+  link or usable controls. No focus trap is implemented.
+- Responsive: 20 area/viewport checks (Report Details moderation confirmation
+  with a long reason, investigation note/evidence forms, case creation, case
+  operational controls and case close confirmation at 1440x900, 1024x768,
+  768x1024 and 390x844) found no page-level horizontal overflow, no clipped
+  controls, no overlapping interactive elements, no buttons unreachable by
+  hit-testing, no missing labels and no clipped text. The moderation
+  confirmation reason had matching scroll and client widths and 15.69:1
+  contrast at all four viewports. Captured screenshots were visually reviewed
+  for all five areas at 390x844 plus selected 1024x768 and 1440x900 views.
+
+**Final verification results (2026-12-31).**
+
+- Frontend: `npm test` passed all **887 tests in 42 files**.
+  `npm run typecheck`, `npm run lint` and `npm run build` all passed; the
+  Vite production build transformed 174 modules and its `dist/` output is not
+  tracked.
+- Backend: `python -m unittest discover -s tests` passed **807 tests** with
+  **8 skipped**, and the same command with `-W error::DeprecationWarning`
+  passed **807 tests** with **8 skipped**. `TRUST_SAFETY_DATABASE_URL` and
+  `TRUST_SAFETY_TEST_POSTGRESQL_URL` were unset; the 8 skipped tests are the
+  opt-in live PostgreSQL classes, so live PostgreSQL is not claimed as
+  verified. No backend files changed.
+- Scope check: no backend, dependency, lockfile, generated artifact, local
+  environment or secret file changed. The working tree is clean and local
+  `main` matches `origin/main`.
+
+**Sprint 8 Part 6 limitations and unverified areas.** Manual browser checks
+used installed Google Chrome (headless via CDP) with device-metrics emulation;
+no screen-reader pass, automated axe-style audit, non-Chromium browser,
+physical mobile device or pixel-diff review of every viewport was performed.
+Text inputs for investigation note/evidence, case creation and report
+association remain editable while their write is pending, although submit
+controls are disabled, forms set `aria-busy`, duplicate requests are prevented
+and only one request was observed; assignment, status, priority and moderation
+controls disable their inputs while pending. Confirmation panels do not trap
+focus (focus falls back to the document body on open/cancel before the next
+Tab). Moderation continues to change report workflow status and record an
+audit action only; account suspension/ban enforcement, reinstatement and
+backend-only capabilities remain outside the frontend scope. Live PostgreSQL
+migration/test verification and production deployment are not covered by this
+milestone.
 
 ### Release readiness (Sprint 7 Part 6)
 
