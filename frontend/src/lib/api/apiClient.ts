@@ -60,7 +60,10 @@ function validatePath(path: string): string {
 function buildUrl(path: string, query?: Record<string, QueryValue>): URL {
   let baseUrl: URL;
   try {
-    baseUrl = new URL(`${API_BASE_URL.replace(/\/+$/, "")}/`);
+    const configuredBaseUrl = API_BASE_URL
+      ? API_BASE_URL.replace(/\/+$/, "")
+      : window.location.origin;
+    baseUrl = new URL(`${configuredBaseUrl}/`);
   } catch {
     throw new ApiError({
       status: 0,

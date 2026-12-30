@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { apiClient } from "../lib/api/apiClient";
 import {
   ApiContractError,
@@ -565,5 +565,122 @@ describe("API client PATCH and DELETE helpers", () => {
     await expect(
       apiClient.del("/api/v1/cases/456/assignment", { auth: false }),
     ).rejects.toBeInstanceOf(ApiNetworkError);
+  });
+});
+
+async function importApiClientWithBaseUrl(baseUrl: string) {
+  vi.resetModules();
+  vi.stubEnv("VITE_API_BASE_URL", baseUrl);
+  const [{ apiClient: client }, { ApiError: DynamicApiError }] =
+    await Promise.all([
+      import("../lib/api/apiClient"),
+      import("../lib/api/apiError"),
+    ]);
+  return { apiClient: client, ApiError: DynamicApiError };
+}
+
+describe("API client same-origin mode", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it("uses the current browser origin when the API base is configured as '/'", async () => {
+    const { apiClient: sameOriginClient } =
+      await importApiClientWithBaseUrl("/");
+    const fetchMock = installFetchMock();
+    fetchMock.mockResolvedValueOnce(jsonResponse({ items: [] }));
+
+    await sameOriginClient.get("/api/v1/reports", { auth: false });
+
+    const { url } = calledRequest(fetchMock);
+    expect(url.origin).toBe(window.location.origin);
+    expect(url.origin).not.toBe("http://127.0.0.1:8000");
+    expect(url.pathname).toBe("/api/v1/reports");
+    expect(url.search).toBe("");
+  });
+
+  it("preserves the API path and query parameters in same-origin mode", async () => {
+    const { apiClient: sameOriginClient } =
+      await importApiClientWithBaseUrl("  /  ");
+    const fetchMock = installFetchMock();
+    fetchMock.mockResolvedValueOnce(jsonResponse({ items: [] }));
+
+    await sameOriginClient.get("/api/v1/reports/101", {
+      auth: false,
+      query: {
+        search: "abuse & spam",
+        page: 2,
+        active: true,
+        ignored: undefined,
+        empty: null,
+      },
+    });
+
+    const { url } = calledRequest(fetchMock);
+    expect(url.origin).toBe(window.location.origin);
+    expect(url.pathname).toBe("/api/v1/reports/101");
+    expect(url.searchParams.get("search")).toBe("abuse & spam");
+    expect(url.searchParams.get("page")).toBe("2");
+    expect(url.searchParams.get("active")).toBe("true");
+    expect(url.searchParams.has("ignored")).toBe(false);
+    expect(url.searchParams.has("empty")).toBe(false);
+  });
+
+  it("preserves a configured absolute API base URL", async () => {
+    const { apiClient: absoluteClient } =
+      await importApiClientWithBaseUrl("http://localhost:9000/");
+    const fetchMock = installFetchMock();
+    fetchMock.mockResolvedValueOnce(jsonResponse({ status: "ok" }));
+
+    await absoluteClient.get("/api/v1/moderators", { auth: false });
+
+    const { url } = calledRequest(fetchMock);
+    expect(url.origin).toBe("http://localhost:9000");
+    expect(url.origin).not.toBe(window.location.origin);
+    expect(url.pathname).toBe("/api/v1/moderators");
+  });
+
+  it("rejects invalid paths in same-origin mode before fetching", async () => {
+    const {
+      apiClient: sameOriginClient,
+      ApiError: SameOriginApiError,
+    } = await importApiClientWithBaseUrl("/");
+    const fetchMock = installFetchMock();
+
+    for (const path of [
+      "api/v1/reports",
+      "https://example.com/steal",
+      "//example.com/steal",
+      "/api/\\example.com",
+      "/api/v1/reports?manual=query",
+      "/api/v1/reports#fragment",
+    ]) {
+      await expect(
+        sameOriginClient.get(path, { auth: false }),
+      ).rejects.toBeInstanceOf(SameOriginApiError);
+    }
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("returns a safe configuration error for an invalid base URL", async () => {
+    const { apiClient: invalidBaseClient, ApiError: InvalidBaseApiError } =
+      await importApiClientWithBaseUrl("not a valid base URL");
+    const fetchMock = installFetchMock();
+
+    const error = await invalidBaseClient
+      .get("/api/v1/reports", { auth: false })
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(InvalidBaseApiError);
+    expect(error).toMatchObject({
+      name: "ApiError",
+      status: 0,
+      message: "The configured API base URL is invalid.",
+      path: "/api/v1/reports",
+    });
+    expect(String(error)).not.toContain("not a valid base URL");
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
