@@ -168,6 +168,16 @@ export function CaseAssignmentForm({
             {assignSuccessMessage}
           </p>
         ) : null}
+        {assignCase.isPending ? (
+          <p
+            id="case-assignment-pending"
+            className="record-section__state"
+            role="status"
+            aria-live="polite"
+          >
+            Assigning case...
+          </p>
+        ) : null}
 
         {moderatorsQuery.isPending ? (
           <p className="record-write__target" role="status">
@@ -286,6 +296,16 @@ export function CaseAssignmentForm({
             aria-live="polite"
           >
             {unassignSuccessMessage}
+          </p>
+        ) : null}
+        {unassignCase.isPending ? (
+          <p
+            id="case-unassignment-pending"
+            className="record-section__state"
+            role="status"
+            aria-live="polite"
+          >
+            Unassigning case...
           </p>
         ) : null}
 

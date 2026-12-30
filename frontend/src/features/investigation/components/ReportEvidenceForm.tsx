@@ -116,6 +116,16 @@ export function ReportEvidenceForm({ reportId }: { reportId: number }) {
           {successMessage}
         </p>
       ) : null}
+      {createEvidence.isPending ? (
+        <p
+          id="report-evidence-pending"
+          className="record-section__state"
+          role="status"
+          aria-live="polite"
+        >
+          Adding evidence...
+        </p>
+      ) : null}
 
       <div className="form-field">
         <label htmlFor="report-evidence-type">Evidence type</label>

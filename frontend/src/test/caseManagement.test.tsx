@@ -567,7 +567,9 @@ describe("CaseManagementPage", () => {
     expect(
       within(form).getByRole("button", { name: "Creating case..." }),
     ).toBeDisabled();
-    expect(within(form).queryByRole("status")).toBeNull();
+    expect(within(form).getByRole("status")).toHaveTextContent(
+      "Creating case...",
+    );
     expect(router.state.location.pathname).toBe("/cases");
 
     fireEvent.submit(form);

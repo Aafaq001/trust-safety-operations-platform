@@ -122,6 +122,18 @@ export function CaseStatusForm({ caseItem }: { caseItem: InvestigationCase }) {
           {successMessage}
         </p>
       ) : null}
+      {updateStatus.isPending ? (
+        <p
+          id="case-status-pending"
+          className="record-section__state"
+          role="status"
+          aria-live="polite"
+        >
+          {isCloseConfirmationOpen
+            ? "Closing case..."
+            : "Updating status..."}
+        </p>
+      ) : null}
 
       <div className="form-field">
         <label htmlFor="case-status-select">New status</label>

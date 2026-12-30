@@ -898,7 +898,9 @@ describe("CaseDetailsPage", () => {
     expect(
       within(form).getByRole("button", { name: "Associating report..." }),
     ).toBeDisabled();
-    expect(within(form).queryByRole("status")).toBeNull();
+    expect(within(form).getByRole("status")).toHaveTextContent(
+      "Associating report...",
+    );
 
     fireEvent.submit(form);
     fireEvent.click(

@@ -93,6 +93,16 @@ export function ReportAssociationForm({ caseId }: { caseId: number }) {
             {successMessage}
           </p>
         ) : null}
+        {addReport.isPending ? (
+          <p
+            id="report-association-pending"
+            className="record-section__state"
+            role="status"
+            aria-live="polite"
+          >
+            Associating report...
+          </p>
+        ) : null}
 
         <div className="form-field">
           <label htmlFor="report-association-report-id">Report ID</label>

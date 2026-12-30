@@ -649,6 +649,9 @@ describe("case assignment controls", () => {
     });
     expect(assignForm).toHaveAttribute("aria-busy", "true");
     expect(targetSelect).toBeDisabled();
+    expect(within(assignForm).getByRole("status")).toHaveTextContent(
+      "Assigning case...",
+    );
     fireEvent.submit(assignForm);
     expect(assignCaseMock).toHaveBeenCalledTimes(1);
 
@@ -822,6 +825,9 @@ describe("case unassignment controls", () => {
       ).toBeDisabled();
     });
     expect(unassignForm).toHaveAttribute("aria-busy", "true");
+    expect(within(unassignForm).getByRole("status")).toHaveTextContent(
+      "Unassigning case...",
+    );
     fireEvent.submit(unassignForm);
     expect(unassignCaseMock).toHaveBeenCalledTimes(1);
     expect(assignCaseMock).not.toHaveBeenCalled();
@@ -957,6 +963,9 @@ describe("case status controls", () => {
     });
     expect(statusForm).toHaveAttribute("aria-busy", "true");
     expect(statusSelect).toBeDisabled();
+    expect(within(statusForm).getByRole("status")).toHaveTextContent(
+      "Updating status...",
+    );
     fireEvent.submit(statusForm);
     expect(updateCaseStatusMock).toHaveBeenCalledTimes(1);
 
@@ -1198,6 +1207,9 @@ describe("case status controls", () => {
     });
     expect(statusForm).toHaveAttribute("aria-busy", "true");
     expect(statusSelect).toBeDisabled();
+    expect(within(statusForm).getByRole("status")).toHaveTextContent(
+      "Closing case...",
+    );
     expect(
       within(confirmation).getByRole("button", { name: "Cancel" }),
     ).toBeDisabled();
@@ -1392,6 +1404,9 @@ describe("case priority controls", () => {
     });
     expect(priorityForm).toHaveAttribute("aria-busy", "true");
     expect(prioritySelect).toBeDisabled();
+    expect(within(priorityForm).getByRole("status")).toHaveTextContent(
+      "Updating priority...",
+    );
     fireEvent.submit(priorityForm);
     expect(updateCasePriorityMock).toHaveBeenCalledTimes(1);
 

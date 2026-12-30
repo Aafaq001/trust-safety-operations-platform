@@ -76,6 +76,16 @@ export function InvestigationNoteForm({ reportId }: { reportId: number }) {
           {successMessage}
         </p>
       ) : null}
+      {createNote.isPending ? (
+        <p
+          id="investigation-note-pending"
+          className="record-section__state"
+          role="status"
+          aria-live="polite"
+        >
+          Adding note...
+        </p>
+      ) : null}
 
       <div className="form-field">
         <label htmlFor="investigation-note-content">Note content</label>

@@ -84,6 +84,16 @@ export function CasePriorityForm({
           {successMessage}
         </p>
       ) : null}
+      {updatePriority.isPending ? (
+        <p
+          id="case-priority-pending"
+          className="record-section__state"
+          role="status"
+          aria-live="polite"
+        >
+          Updating priority...
+        </p>
+      ) : null}
 
       <div className="form-field">
         <label htmlFor="case-priority-select">New priority</label>

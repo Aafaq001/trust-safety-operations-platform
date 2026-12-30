@@ -73,6 +73,16 @@ export function CaseCreateForm() {
         aria-busy={createCase.isPending}
         aria-label="Create investigation case"
       >
+        {createCase.isPending ? (
+          <p
+            id="case-create-pending"
+            className="record-section__state"
+            role="status"
+            aria-live="polite"
+          >
+            Creating case...
+          </p>
+        ) : null}
         {errorMessage ? (
           <p id="case-create-error" className="form-error" role="alert">
             {errorMessage}

@@ -1003,6 +1003,9 @@ describe("Investigation write workflows", () => {
       ).toBeDisabled();
     });
     expect(noteForm).toHaveAttribute("aria-busy", "true");
+    expect(within(noteForm).getByRole("status")).toHaveTextContent(
+      "Adding note...",
+    );
     fireEvent.submit(noteForm);
     expect(createNoteMock).toHaveBeenCalledTimes(1);
     expect(createNoteMock).toHaveBeenCalledWith(101, {
@@ -1119,6 +1122,9 @@ describe("Investigation write workflows", () => {
       ).toBeDisabled();
     });
     expect(evidenceForm).toHaveAttribute("aria-busy", "true");
+    expect(within(evidenceForm).getByRole("status")).toHaveTextContent(
+      "Adding evidence...",
+    );
     fireEvent.submit(evidenceForm);
     expect(createEvidenceMock).toHaveBeenCalledTimes(1);
     expect(createEvidenceMock).toHaveBeenCalledWith(101, {
