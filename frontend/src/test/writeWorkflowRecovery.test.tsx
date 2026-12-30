@@ -414,6 +414,7 @@ describe("Cross-feature write failure isolation and recovery", () => {
         name: "Case Details",
       }),
     ).toBeInTheDocument();
+    await screen.findByRole("region", { name: "Case information" });
     expect(getSummaryValue("Case information", "Title")).toBe(title);
     expect(getSummaryValue("Case information", "Priority")).toBe("High");
     expect(api.data.cases).toHaveLength(3);
