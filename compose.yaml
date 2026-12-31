@@ -1,0 +1,90 @@
+x-database-url: &database-url "postgresql+psycopg://${POSTGRES_USER:?POSTGRES_USER is required}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required}"
+
+services:
+  postgres:
+    image: postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - app_network
+
+  migrate:
+    image: trust-safety-backend:part4
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      TRUST_SAFETY_DATABASE_URL: *database-url
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - app_network
+
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    image: trust-safety-backend:part4
+    restart: unless-stopped
+    environment:
+      TRUST_SAFETY_DATABASE_URL: *database-url
+      TRUST_SAFETY_JWT_SECRET: ${TRUST_SAFETY_JWT_SECRET:?TRUST_SAFETY_JWT_SECRET is required}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - app_network
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: trust-safety-frontend:part4
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - app_network
+
+  seed-import:
+    image: trust-safety-backend:part4
+    profiles:
+      - seed
+    restart: "no"
+    command: ["python", "-m", "trust_safety.seed_cli"]
+    environment:
+      TRUST_SAFETY_DATABASE_URL: *database-url
+    volumes:
+      - ./data/seed:/app/data/seed:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - app_network
+
+networks:
+  app_network:
+    name: trust-safety-app-network
+    driver: bridge
+
+volumes:
+  postgres_data:
+    name: trust-safety-postgres-data
