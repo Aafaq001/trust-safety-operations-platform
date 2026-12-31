@@ -3147,8 +3147,8 @@ assignment, actual account suspension/ban enforcement, account status or
 counters/flags, role-based gating in React, optimistic updates, manual cache
 writes, action editing/deletion or WebSockets. Part 4 was reviewed and formally
 signed off at commit `41a43dab22cd32d8c630e63285423efa24a7ab43`; Part 5
-followed. Part 5 is implemented and locally verified, awaits mentor review and
-formal sign-off; no Part 6 work has begun.
+followed. At Part 5 completion, Part 5 was implemented and locally verified and
+awaited mentor review; the subsequent Part 6 work is recorded below.
 
 Sprint 8, Part 4 (Case Operational Controls): added `useAssignCase`,
 `useUnassignCase`, `useUpdateCaseStatus` and `useUpdateCasePriority` mutation
@@ -3179,9 +3179,9 @@ remains within the authorized scope: no moderation decisions, report
 reassignment, case deletion/editing, note/evidence edit/delete, report
 removal/transfer, role gating in React, browser-native confirmation dialogs,
 manual event insertion or WebSockets. Part 3 was reviewed and formally signed
-off at commit `f974b48a428f8c50ee0ff4a1894598bf55b2dace`; Part 4 followed. Part 4
-is implemented and locally verified, awaits mentor review and formal sign-off;
-no Part 5 work has begun.
+off at commit `f974b48a428f8c50ee0ff4a1894598bf55b2dace`; Part 4 followed. At
+Part 4 completion, Part 4 was implemented and locally verified and awaited
+mentor review; the subsequent Part 5 work is recorded above.
 
 Sprint 8, Part 3 (Case Creation and Report Association): added
 `useCreateCase` and `useAddReportToCase` mutation hooks over the existing Part
@@ -3250,8 +3250,8 @@ HTTP 403/404/409/422, network errors and authenticated 401 notifications. The
 frontend now has 685 Vitest tests across 32 files, with passing typecheck, lint
 and production build. No backend, query-key, QueryClient, authentication,
 React component, route, style, dependency or lockfile changes were made. No
-mutation hooks or UI write workflows were added; Part 1 awaits mentor review
-and no Part 2 work has begun.
+mutation hooks or UI write workflows were added; at Part 1 completion, Part 1
+awaited mentor review, and the subsequent Part 2 work is recorded below.
 
 Sprint 7, Part 6 (Final Frontend Integration and Release Readiness): added
 three real-router integration suites sharing
@@ -3271,8 +3271,8 @@ has 459 Vitest tests across 32 files, with passing typecheck, lint and
 production build. The full backend regression suite passes with 807 tests and
 8 opt-in PostgreSQL skips both normally and with DeprecationWarning treated as
 an error; no backend, schema, migration, dependency or security changes were
-made. Part 6 awaits mentor review and final Sprint 7 sign-off; no next sprint
-has begun.
+made. At Part 6 completion, Part 6 awaited mentor review and final Sprint 7
+sign-off; the subsequent Sprint 8 and Sprint 9 work is recorded above.
 
 Sprint 7, Part 5 (Dashboard and Moderation History Read Integration): added
 shared user and moderator list services and hooks plus centralized
