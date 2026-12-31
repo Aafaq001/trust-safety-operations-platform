@@ -33,6 +33,7 @@ Implemented so far:
 - Investigation Workspace, Case Management and Case Details integration backed by TanStack Query: URL-driven report selection, report-gated notes and evidence, newest-first case table, case summaries and chronological activity timelines with event-derived associated report links
 - Frontend write workflows for adding investigation notes and evidence references, creating investigation cases, associating existing reports with cases, assigning or unassigning case moderators, updating case status or priority, and recording moderation decisions from Report Details, with accessible validation, fixed safe error messages, in-page confirmation, and success-only query invalidation
 - Read-only Operations Dashboard and Moderation History integration backed by TanStack Query: independent summary, breakdown and recent-record sections with per-section loading/error/retry states and no false zeros, plus URL-driven user selection, newest-first moderation action tables, report links, reinstatement support and safe unknown-action fallbacks
+- Full-stack local Docker Compose deployment connecting pinned PostgreSQL 18.7, a one-shot Alembic migration service, the FastAPI backend, the production Nginx frontend and an explicit opt-in transactional seed-import command on one private bridge network with one named persistent database volume
 
 Longer-term planned capabilities (not implemented yet):
 
@@ -61,10 +62,11 @@ In use:
 - TanStack Query 5.108.9 (frontend server-state caching)
 - Vitest, jsdom and Testing Library (frontend tests)
 - ESLint (frontend linting)
+- Docker and Docker Compose (local full-stack orchestration)
 
 Planned (not implemented yet):
 
-- Docker Compose orchestration and production deployment
+- Production deployment and hosting
 
 ## Project Architecture
 
@@ -83,10 +85,13 @@ trust-safety-operations-platform/
 │       ├── main.py      ASGI entry point exposing `app`
 │       ├── provisioning.py  CLI that sets a moderator's password hash
 │       ├── repositories/  Database access for users, moderators, credentials, reports, actions, notes, evidence, cases and case events
+│       ├── seed_cli.py  Explicit one-shot transactional seed import command (`python -m trust_safety.seed_cli`)
 │       ├── seed_importer.py  One-time JSON seed import into the database
 │       └── services/    Moderation, authentication, investigation, evidence and case-management rules
+├── docker/              Backend production Dockerfile
 ├── migrations/          Alembic environment and versioned schema revisions
 ├── tests/               Automated tests
+├── compose.yaml         Full-stack local Compose orchestration (PostgreSQL, migrate, backend, frontend, opt-in seed-import)
 ├── frontend/            React + TypeScript operations dashboard (Sprint 7)
 │   ├── src/
 │   │   ├── app/         App entry, router configuration and providers wrapper
@@ -102,7 +107,7 @@ trust-safety-operations-platform/
 │   ├── .env.example     Frontend API base URL example (no secrets)
 │   └── package.json     Frontend scripts and dependencies
 ├── alembic.ini          Alembic config (database URL comes from env var)
-├── .env.example         Required environment-variable names (no real secrets)
+├── .env.example         Environment-variable names and placeholder values (no real secrets)
 ├── .gitignore
 ├── README.md
 └── requirements.txt
@@ -2171,7 +2176,10 @@ python -m unittest discover -s tests -p "test_*_repository.py" -v
 
 The services consume the imported data through the repositories; the JSON
 loader remains only as the initial data source and for schema-independent
-inspection.
+inspection. In the full-stack Compose deployment, the same importer is invoked
+only through the explicit `docker compose --profile seed run --rm seed-import`
+command described in
+[Full-stack Docker Compose deployment](#full-stack-docker-compose-deployment).
 
 Run a single test module:
 
@@ -2414,6 +2422,200 @@ python -m unittest discover -s tests -p "test_api_security.py" -v
 python -m unittest discover -s tests -p "test_api_cors.py" -v
 ```
 
+## Full-stack Docker Compose deployment
+
+`compose.yaml` connects the existing components into one reproducible local full-stack deployment without adding product endpoints or changing application behavior:
+
+```text
+Browser
+  -> http://127.0.0.1:8080 (frontend Nginx container)
+       -> static React SPA
+       -> /api/ proxy to backend:8000 (FastAPI/Uvicorn container)
+                              -> postgres:5432 (PostgreSQL 18.7 container)
+
+migrate (one-shot alembic upgrade head) -> postgres
+seed-import (opt-in profile "seed") -> postgres
+  with ./data/seed mounted read-only at /app/data/seed
+```
+
+- **Network:** one application bridge network, `trust-safety-app-network`; all five services attach to it.
+- **Volume:** one named volume, `trust-safety-postgres-data`, mounted into PostgreSQL only.
+- **Host exposure:** only the frontend publishes a host port, `127.0.0.1:8080:8080`. PostgreSQL and the backend remain reachable only inside the app network.
+- **Secrets:** PostgreSQL credentials and the JWT signing secret are injected at runtime from the local `.env`; no secret is placed in a Dockerfile, build argument, frontend `VITE_` variable, image layer or committed file.
+
+### Compose services and startup order
+
+| Service | Image / build | Command | Depends on | Restart | Host port | Started by default |
+| --- | --- | --- | --- | --- | --- | --- |
+| `postgres` | `postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0` | official PostgreSQL entrypoint | none | `unless-stopped` | none | yes |
+| `migrate` | `trust-safety-backend:part4` | `alembic upgrade head` | `postgres` healthy | `"no"` | none | yes (one-shot) |
+| `backend` | builds `.` with `docker/backend.Dockerfile` as `trust-safety-backend:part4` | existing image CMD (Uvicorn on port 8000) | `postgres` healthy, `migrate` completed successfully | `unless-stopped` | none | yes |
+| `frontend` | builds `./frontend` with `Dockerfile` as `trust-safety-frontend:part4` | existing Nginx entrypoint/CMD on port 8080 | `backend` healthy | `unless-stopped` | `127.0.0.1:8080->8080` | yes |
+| `seed-import` | `trust-safety-backend:part4` | `python -m trust_safety.seed_cli` | `postgres` healthy, `migrate` completed successfully | `"no"` | none | **no** (profile `seed` only) |
+
+The resulting startup order is:
+
+1. `postgres` starts and becomes healthy.
+2. `migrate` runs `alembic upgrade head` and exits with code 0.
+3. `backend` starts only after migrations complete successfully and becomes healthy through the existing backend image healthcheck.
+4. `frontend` starts only after the backend is healthy.
+
+`seed-import` is never part of the default startup path; its profile must be selected explicitly. The existing backend and frontend Dockerfiles, healthcheck, Nginx configuration and `/api/` proxy behavior are reused unchanged.
+
+### PostgreSQL container, volume and persistence
+
+- Pinned official image: `postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0`. No floating tag is used.
+- Verified container version: `PostgreSQL 18.7 (Debian 18.7-1.pgdg12+5)`.
+- The named volume `trust-safety-postgres-data` is mounted at `/var/lib/postgresql`, not `/var/lib/postgresql/data`. PostgreSQL 18 uses `/var/lib/postgresql/18/docker` as `PGDATA`, so the parent directory is the correct persistence mount.
+- Health check: `pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"` with a 5-second interval, 5-second timeout, 10 retries and 10-second start period.
+- No host port is published for PostgreSQL.
+
+The database survives container and network removal. `docker compose down` without `-v` removes the application containers and network but keeps the named PostgreSQL volume. A later `docker compose up -d` reattaches that volume, re-runs the idempotent migration to head, and serves the existing data and provisioned credentials; the empty-database guard continues to reject another seed import.
+
+**Data-loss warning:** `docker compose down -v` permanently deletes the `trust-safety-postgres-data` volume and all database data, including imported records and provisioned credentials. Use it only for a deliberate local reset, never during a persistence check.
+
+### Environment preparation and secret generation
+
+From the repository root:
+
+```powershell
+Copy-Item .env.example .env
+python -c "import secrets; print(secrets.token_hex(32))"
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+1. Copy the 64-character hexadecimal output into `POSTGRES_PASSWORD`.
+2. Copy the URL-safe output into `TRUST_SAFETY_JWT_SECRET`; use a value distinct from the database password.
+3. Set local-only values for `POSTGRES_DB` and `POSTGRES_USER` (for example `trust_safety`). Do not reuse real or production credentials.
+
+`.env` is local-only and ignored by Git (`.gitignore` entry `.env`); never commit it or paste its contents or a resolved Compose configuration into an issue, log or report. The `.env.example` file contains only `CHANGE_ME` placeholders.
+
+Compose uses required interpolation (`${VAR:?message}`) for `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` and `TRUST_SAFETY_JWT_SECRET`, so a missing or empty value fails clearly instead of falling back to an insecure default. Compose constructs the same PostgreSQL URL for `migrate`, `backend` and `seed-import`:
+
+```text
+postgresql+psycopg://<POSTGRES_USER>:<POSTGRES_PASSWORD>@postgres:5432/<POSTGRES_DB>
+```
+
+The URL is supplied at runtime only; `backend` additionally receives `TRUST_SAFETY_JWT_SECRET`. No database URL or JWT secret is baked into the backend image, and the frontend receives no runtime environment variables or build arguments. The existing local-development behavior is unchanged: the application still reads process environment variables, does not automatically load `.env`, and defaults to local SQLite when `TRUST_SAFETY_DATABASE_URL` is unset.
+
+Validate the Compose file without printing the resolved secrets:
+
+```powershell
+docker compose config --quiet
+```
+
+Do not share the output of plain `docker compose config` or `docker compose config --format json` because it renders resolved credential values.
+
+### Build, start, and stop
+
+```powershell
+docker compose up --build -d
+docker compose ps -a
+docker compose logs migrate
+docker compose exec backend alembic current
+```
+
+Expected healthy steady state:
+
+- `postgres`: running and healthy.
+- `migrate`: exited with code 0.
+- `backend`: running and healthy.
+- `frontend`: running and publishing `127.0.0.1:8080->8080`.
+- `seed-import`: not started (it does not appear in `docker compose ps -a` unless explicitly run).
+
+Normal stop and restart:
+
+```powershell
+docker compose down
+docker compose up -d
+```
+
+`docker compose down` removes containers and the app network but retains the named PostgreSQL volume. `docker compose up -d` recreates the services in dependency order, runs the migration check to head, and preserves existing database records. Use `docker compose down -v` only when deliberately deleting the local database as described above.
+
+### Migration behavior
+
+The `migrate` service uses the same `trust-safety-backend:part4` image as the backend, runs only `alembic upgrade head` with the same `TRUST_SAFETY_DATABASE_URL` as the backend, waits for PostgreSQL to become healthy, uses `restart: "no"`, and exits successfully only after migrations reach head. It does not seed data, start Uvicorn or call `create_all()`. The backend waits for `migrate` with `condition: service_completed_successfully` rather than running migrations at application startup.
+
+```powershell
+docker compose exec backend alembic current
+# 0002_investigation_case_schema (head)
+```
+
+Re-running the stack applies the same idempotent migration command; when the revision is already at head it exits 0 without changing data. Migrations remain a separate explicit service and are never started by `backend` startup.
+
+### Explicit seed import
+
+**Normal `docker compose up --build -d` does not seed the database.** The only way to load synthetic seed data into the Compose database is the explicit operator command below, run after the stack and migrations are healthy and only when the database is empty:
+
+```powershell
+docker compose --profile seed run --rm seed-import
+```
+
+Expected output:
+
+```text
+Seed import complete: users=13, moderators=5, reports=16, moderation_actions=0.
+```
+
+`seed-import` uses the same backend image, mounts `./data/seed` read-only at `/app/data/seed` (the importer's default data directory inside the container), runs `python -m trust_safety.seed_cli`, and exits with code 0 after a complete import. The `--rm` flag removes the one-shot container after the attempt.
+
+`trust_safety.seed_cli` does not duplicate importer logic: it reads the database URL through `get_database_url()`, creates the engine and session through the existing `make_engine()` and `make_session_factory()`, calls the unchanged `import_seed_data(session)`, and owns the transaction. It commits once only after the complete import succeeds, rolls back on any import or commit failure, closes the session, disposes the engine, and exits non-zero with safe error messages that never print the database URL or credentials. The importer retains its empty-database guard and never commits or merges itself.
+
+Run a second attempt against the now non-empty database to confirm the guard; it exits with code 1 and a message that the `users` table already contains rows, does not print a traceback, and leaves the existing records unchanged. The seed JSON is still excluded from the backend runtime image by the root `.dockerignore`; it exists in the Compose flow only through the read-only bind mount on `seed-import`. It never runs during FastAPI startup, image build, Alembic migrations or normal `docker compose up`.
+
+The two commands are intentionally distinct:
+
+- `docker compose up --build -d` starts PostgreSQL, one-shot migrations, backend and frontend. It does not import seed data.
+- `docker compose --profile seed run --rm seed-import` performs one explicit transactional seed import attempt.
+
+### Moderator credential provisioning and login verification
+
+After seed import, provision a moderator password through the backend container. For example, moderator `2001` is the active synthetic seed moderator `mod_sarah`:
+
+```powershell
+docker compose exec backend python -m trust_safety.provisioning 2001
+```
+
+The command prompts interactively for `Password:` and `Confirm password:` without echo, stores only the Argon2 hash, and exits without writing when validation fails. Seed JSON never contains passwords or password hashes.
+
+With the stack healthy, open `http://127.0.0.1:8080/login`. The login flow uses the same-origin `/api/` proxy through Nginx:
+
+- `POST http://127.0.0.1:8080/api/v1/auth/token` with JSON username/password returns `200` and a bearer token.
+- `GET http://127.0.0.1:8080/api/v1/reports` with `Authorization: Bearer <token>` returns `200` and the 16 imported reports.
+- The same request without a token returns `401` JSON `{"detail":"Not authenticated"}`, not React HTML or an Nginx 404.
+- Invalid login credentials return `401` JSON `{"detail":"Invalid username or password."}`.
+
+Do not print tokens or passwords, paste them into commands or reports, or store them in the repository.
+
+### Persistence across restarts
+
+Persistence was verified with the real Compose stack and the named volume:
+
+1. Import seed data, provision the moderator, and verify authenticated API access through `http://127.0.0.1:8080`.
+2. Record table counts and row fingerprints for `users`, `moderators` and `reports`.
+3. Run `docker compose down` without `-v`; containers and network are removed while `trust-safety-postgres-data` remains.
+4. Run `docker compose up -d`; PostgreSQL becomes healthy, migrations exit 0 at head, backend becomes healthy and frontend starts.
+5. Re-check the same fingerprints and log in again through the Nginx proxy; all records and the provisioned credential remain.
+
+The volume was intentionally removed only after all persistence checks and verification were complete, using `docker compose down -v`; this was a separate cleanup step, not part of the persistence test.
+
+### Verification results and known limitations
+
+Verification completed locally for Sprint 9 Part 4:
+
+- `docker compose config --quiet` exited 0 with a prepared `.env`; removing required values failed with clear required-variable interpolation errors. The rendered configuration contained five services, one network and one named volume; only `frontend` published a host port.
+- PostgreSQL ran the pinned `postgres:18.7-bookworm@sha256:d010eedf...` image, version `18.7 (Debian 18.7-1.pgdg12+5)`, with `PGDATA=/var/lib/postgresql/18/docker` and volume `trust-safety-postgres-data` mounted at `/var/lib/postgresql`; `pg_isready` reported healthy and no host port was published.
+- `docker compose up --build -d` built both images and started services in the required order: PostgreSQL healthy -> `migrate` exited 0 -> backend healthy -> frontend started. Initial migration logs showed `Running upgrade  -> 0001_initial_schema` and `0001_initial_schema -> 0002_investigation_case_schema`; `docker compose exec backend alembic current` reported `0002_investigation_case_schema (head)`.
+- The backend image healthcheck passed, no backend host port was published, `backend` received only the database URL and JWT secret as application runtime environment, and the runtime database URL matched `migrate` and `seed-import` (compared by hash without printing values). The backend image contained no `data/seed` directory and no JWT/database URL environment variables.
+- Frontend responses through `127.0.0.1:8080`: `/` and SPA routes `/login`, `/reports`, `/reports/101`, `/investigations`, `/cases`, `/cases/458`, `/moderation` returned 200 React HTML; unauthenticated `/api/v1/reports` returned 401 JSON `{"detail":"Not authenticated"}`; valid login through the proxy returned 200 with a bearer token; authenticated `/api/v1/reports` returned 200 with 16 reports; invalid login returned 401.
+- First `docker compose --profile seed run --rm seed-import` exited 0 with `users=13, moderators=5, reports=16, moderation_actions=0`; the second attempt exited 1 with the empty-database guard message, no traceback and unchanged counts. Normal `docker compose up` never created or started `seed-import`.
+- Provisioning moderator `2001` succeeded (`Credential created for moderator 2001.`), and login plus protected API requests through the Nginx proxy returned the expected results. No password or token was written to repository files or logs.
+- Persistence: after `docker compose down` (no `-v`) and `docker compose up -d`, the named volume remained, table fingerprints matched exactly before and after, and login plus `/api/v1/reports` still returned 16 records. The final `docker compose down -v` cleanup intentionally removed containers, network and volume after the persistence test was complete.
+- Backend tests: `tests/test_seed_cli.py` passed all 13 CLI tests. Full backend suite passed with `python -m unittest discover -s tests` (828 tests, 8 opt-in PostgreSQL skips) and with `-W error::DeprecationWarning` as an error. Pytest 9.2.0 was installed only in the local ignored virtual environment to run the mentor-requested `python -m pytest` commands; `828 passed, 31 skipped, 851 subtests passed` in both normal and `-W error::DeprecationWarning` modes. Pytest is not a project dependency and no `requirements.lock` change was made.
+- Frontend regression: no frontend source changes; the Part 3 production image was used as-is. From `frontend/`: `npm test` passed 897 tests across 42 files and `npm run typecheck` passed.
+
+Known limitations: this is a local reproducible Docker Compose deployment only, not production hosting. There is no cloud deployment, TLS termination, production secrets manager, backup/restore automation, Kubernetes or extra infrastructure. Seeding is an explicit one-time import into an empty database only, with no merge, overwrite, reset endpoint or automatic startup seeding. The Compose stack exposes no PostgreSQL or backend host ports; only loopback frontend port `127.0.0.1:8080` is published. The live opt-in PostgreSQL integration suite was not run against the Compose application database; use a separate disposable database/container if running that destructive suite. Docker Compose must be installed and running locally, and local `.env` values must be prepared before starting the stack.
+
 ## Running the tests
 
 ```powershell
@@ -2497,6 +2699,21 @@ atomic rollback, and three HTTP investigation/case workflows via
 set. With the variable unset, the module runs its 5 configuration tests and
 skips the 8 live classes (`OK (skipped=8)`); the live PostgreSQL additions are
 not claimed as live-verified in this environment.
+
+The Sprint 9 Part 4 seed CLI suite lives in `tests/test_seed_cli.py` (13 tests):
+successful import/commit with exact counts, non-empty database rejection with
+existing data unchanged, rollback on importer failure and on commit failure,
+database configuration and connection errors with safe output and no credential
+leakage, session closure and engine disposal, and confirmation that importing
+the CLI or starting the FastAPI app never executes seed import. Run it with:
+
+```powershell
+python -m unittest discover -s tests -p "test_seed_cli.py" -v
+```
+
+The full backend suite now runs 828 tests with 8 opt-in PostgreSQL skips in this
+environment. Pytest is not listed in the repository requirements; the repository
+test command remains `python -m unittest discover -s tests`.
 
 Frontend tests run separately from `frontend/` with `npm test` (Vitest). They
 mock `fetch`, use jsdom `sessionStorage` and `createMemoryRouter`, and do not
@@ -2601,6 +2818,49 @@ moderation decision workflow were added later and are not shown.
 
 ## Project Status
 
+Sprint 9, Part 4 (Full-Stack Docker Compose Orchestration): starting from
+approved Part 3 baseline `ad942efb36295ddcd1fd60732d8140707616a2db`, added
+`compose.yaml` to orchestrate pinned PostgreSQL 18.7
+(`postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0`)
+with its named volume at `/var/lib/postgresql`, a one-shot `migrate` service
+using the existing backend image and `alembic upgrade head`, the backend image
+built from `docker/backend.Dockerfile`, the existing frontend production image
+built from `./frontend/Dockerfile`, and an opt-in `seed-import` service under
+the `seed` profile. One private bridge network `trust-safety-app-network` and
+one named volume `trust-safety-postgres-data` connect the stack; only the
+frontend publishes `127.0.0.1:8080:8080`, and PostgreSQL and backend publish no
+host ports. Added explicit startup guards so PostgreSQL becomes healthy before
+migrations run, migrations exit successfully before the backend starts, and the
+backend becomes healthy before the frontend starts. Added
+`src/trust_safety/seed_cli.py` (`python -m trust_safety.seed_cli`) without
+duplicating importer logic: it uses `get_database_url()`, `make_engine()`,
+`make_session_factory()` and the unchanged `import_seed_data()`, owns the
+single commit, rolls back on import/commit failure, closes the session, disposes
+the engine, prints the imported counts and returns non-zero with safe errors.
+The `seed-import` service mounts `./data/seed` read-only at `/app/data/seed`;
+the backend image continues to exclude seed JSON. Extended `.env.example` with
+Compose PostgreSQL variables and required-interpolation guidance without
+committing `.env` or embedding secrets in images/frontend configuration. Added
+13 focused CLI tests in `tests/test_seed_cli.py`; the full backend suite passes
+with 828 tests and 8 opt-in PostgreSQL skips under normal and
+warnings-as-errors runs, and the mentor-requested pytest commands pass with 828
+passed, 31 skipped and 851 subtests passed after a local-only pytest install
+(no dependency or lockfile changes). Frontend regression passed with 897 Vitest
+tests across 42 files and typecheck, with no frontend source changes. Compose
+verification confirmed PostgreSQL 18.7 readiness, migration exit 0 to
+`0002_investigation_case_schema (head)`, backend/frontend health and proxy
+behavior (401 unauthenticated JSON, 200 login and 16 authenticated reports),
+explicit seed import counts `users=13, moderators=5, reports=16,
+moderation_actions=0`, safe rejection of a second import with unchanged data,
+moderator provisioning and login, and exact database fingerprint persistence
+across `docker compose down` without `-v` followed by `docker compose up -d`.
+After verification, containers, network and the named volume were deliberately
+removed with `docker compose down -v`; local images and the ignored `.env`
+remain. No Dockerfile, Nginx configuration, backend endpoint/feature, seed
+importer semantics, CORS or dependency changes were made. Part 4 is implemented
+and locally verified, awaits mentor review and formal sign-off; no deployment,
+production hosting or next-part work has begun.
+
 Sprint 9, Part 3 (Frontend Production Image and Nginx Serving): starting from
 commit `3159e16ba6f1e7b580066205e0b949585cb24cb1`, added same-origin API
 configuration (`VITE_API_BASE_URL=/` maps to an empty base and
@@ -2621,8 +2881,8 @@ image config/history secret scan, and proxy behavior with the Part 2 backend on
 a temporary user-defined network; temporary containers and network were removed
 and the image `trust-safety-frontend:part3` was retained locally. No root
 `.dockerignore`, `requirements.lock`, backend, migration, dependency, CORS or
-Compose changes were made. Part 3 is implemented and locally verified, awaits
-mentor review and formal sign-off; no Part 4 work has begun.
+Compose changes were made. Part 3 was reviewed and formally signed off at commit
+`ad942efb36295ddcd1fd60732d8140707616a2db`; Part 4 followed.
 
 Sprint 8, Part 5 (Moderation Decision Workflow): added `useModerateReport` over
 the existing `reportsApi.moderateReport` service with `{ reportId, request }`
